@@ -19,7 +19,6 @@ package scaling
 import (
 	"errors"
 	"math"
-	"sync"
 	"testing"
 	"time"
 
@@ -737,6 +736,70 @@ func TestAutoscalerUpdateTarget(t *testing.T) {
 	expectScale(t, a, time.Now(), ScaleResult{100, expectedEBC(1, 71, 101, 10), true})
 }
 
+func TestAutoscalerScaleUsesSpecSnapshot(t *testing.T) {
+	for _, tc := range []struct {
+		name              string
+		activation        int32
+		updatedActivation int32
+		reachable         bool
+		updatedReachable  bool
+		concurrency       float64
+		want              int32
+		wantAfterUpdate   int32
+	}{
+		{
+			name:              "activation scale increases",
+			activation:        2,
+			updatedActivation: 5,
+			concurrency:       10,
+			want:              2,
+			wantAfterUpdate:   5,
+		},
+		{
+			name:             "becomes unreachable",
+			reachable:        true,
+			updatedReachable: false,
+			want:             8,
+			wantAfterUpdate:  0,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			metrics := &metricClient{StableConcurrency: 80, PanicConcurrency: 80}
+			spec := DeciderSpec{
+				TargetValue:      10,
+				MaxScaleDownRate: 10,
+				MaxScaleUpRate:   10,
+				PanicThreshold:   100,
+				ScaleDownDelay:   5 * time.Minute,
+				Reachable:        true,
+			}
+			a := New(attribute.NewSet(), metric.NewMeterProvider(), testNamespace, testRevision, metrics, &fakePodCounter{}, &spec)
+			now := time.Unix(1, 0)
+			// Seed the delay window so Reachable affects the result even at zero load.
+			expectScale(t, a, now, ScaleResult{DesiredPodCount: 8, ScaleValid: true})
+
+			initial := spec
+			initial.ActivationScale = tc.activation
+			initial.Reachable = tc.reachable
+			a.Update(&initial)
+			updated := initial
+			updated.ActivationScale = tc.updatedActivation
+			updated.Reachable = tc.updatedReachable
+			metrics.SetStableAndPanicConcurrency(tc.concurrency, tc.concurrency)
+			// Force Update after Scale captures its spec, before it computes scale.
+			metrics.ErrF = func(types.NamespacedName, time.Time) error {
+				a.Update(&updated)
+				return nil
+			}
+			expectScale(t, a, now.Add(time.Second), ScaleResult{DesiredPodCount: tc.want, ScaleValid: true})
+
+			// The update must take effect on the next Scale call, not mid-call.
+			metrics.ErrF = nil
+			expectScale(t, a, now.Add(2*time.Second), ScaleResult{DesiredPodCount: tc.wantAfterUpdate, ScaleValid: true})
+		})
+	}
+}
+
 // For table tests and tests that don't care about changing scale.
 func newTestAutoscalerNoPC(
 	targetValue float64,
@@ -1004,34 +1067,4 @@ func concurrencyDataPoints(attrs attribute.Set, isPanic bool, pods int64, ebc, s
 			},
 		},
 	}
-}
-
-func TestAutoscalerUpdateScaleRace(t *testing.T) {
-	metrics := &metricClient{StableConcurrency: 100, PanicConcurrency: 101}
-	a, _, _ := newTestAutoscaler(10, 77, metrics)
-
-	var wg sync.WaitGroup
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
-		for range 200 {
-			a.Update(&DeciderSpec{
-				TargetValue:      10,
-				TotalValue:       13,
-				PanicThreshold:   2,
-				MaxScaleUpRate:   10,
-				MaxScaleDownRate: 10,
-				StableWindow:     stableWindow,
-				Reachable:        true,
-				ActivationScale:  2,
-			})
-		}
-	}()
-	go func() {
-		defer wg.Done()
-		for range 200 {
-			a.Scale(logtesting.TestLogger(t), time.Now())
-		}
-	}()
-	wg.Wait()
 }
