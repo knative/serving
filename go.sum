@@ -496,12 +496,12 @@ k8s.io/utils v0.0.0-20260210185600-b8788abfbbc2 h1:AZYQSJemyQB5eRxqcPky+/7EdBj0x
 k8s.io/utils v0.0.0-20260210185600-b8788abfbbc2/go.mod h1:xDxuJ0whA3d0I4mf/C4ppKHxXynQ+fxnkmQH0vTHnuk=
 knative.dev/caching v0.0.0-20261026125628-55ac0b20852e h1:jbrsUJLpy4kHdipiZN+tG4n5s06C7SOWwpyR2pQkGRg=
 knative.dev/caching v0.0.0-20261026125628-55ac0b20852e/go.mod h1:oto0gTsakDuICINHylIRCRNlsOhxRmFKBbWZaqTtxeo=
-knative.dev/hack v0.0.0-20261023132104-4a15c76c8f70 h1:ID5j7e0qb9baa6XqzSq/ooRJtQ+tOL6aw5XfyRT+/+w=
-knative.dev/hack v0.0.0-20261023132104-4a15c76c8f70/go.mod h1:L5RzHgbvam0u8QFHfzCX6MKxu/a/gIGEdaRBqNiVbl0=
+knative.dev/hack v0.0.0-20261120143359-198a0ce7d4fb h1:oYmO27Z6fzzyqJdUZ0GDp9ZOHk0aI+H1fMuqYzXcttE=
+knative.dev/hack v0.0.0-20261120143359-198a0ce7d4fb/go.mod h1:L5RzHgbvam0u8QFHfzCX6MKxu/a/gIGEdaRBqNiVbl0=
 knative.dev/networking v0.0.0-20261026130131-cfc431598730 h1:DAe+YRTg3fOoQreuVX+sfl7rm/8/HiPo+/XsHPdU/gY=
 knative.dev/networking v0.0.0-20261026130131-cfc431598730/go.mod h1:lL79ILxQUqN1r5QDhgDeNre3Hxf9GM15v/NLQ7fZcwQ=
-knative.dev/pkg v0.0.0-20261026113028-cfa0ac991c5a h1:0eewtjoXS8hjARTeoTB0cs8Xxr6VMk/2Weg/6GjM25U=
-knative.dev/pkg v0.0.0-20261026113028-cfa0ac991c5a/go.mod h1:eiP8n2b6BwWg1j2zxZcy0IgEQoa+u8ZN7xfhkhWskNE=
+knative.dev/pkg v0.0.0-20261128164806-08c708b0ca6b h1:bbKGmr9jw2weIscI6rjFlQhjOtARKA4yHn/hDcpwMlE=
+knative.dev/pkg v0.0.0-20261128164806-08c708b0ca6b/go.mod h1:eiP8n2b6BwWg1j2zxZcy0IgEQoa+u8ZN7xfhkhWskNE=
 pgregory.net/rapid v1.1.0 h1:CMa0sjHSru3puNx+J0MIAuiiEV4N0qj8/cMWGBBCsjw=
 pgregory.net/rapid v1.1.0/go.mod h1:PY5XlDGj0+V1FCq0o192FdRhpKHGTRIWBgqjDBTrq04=
 sigs.k8s.io/gateway-api v1.1.0 h1:DsLDXCi6jR+Xz8/xd0Z1PYl2Pn0TyaFMOPPZIj4inDM=
