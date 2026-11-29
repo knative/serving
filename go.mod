@@ -37,9 +37,9 @@ require (
 	k8s.io/kube-openapi v0.0.0-20250910181357-589584f1c912
 	k8s.io/utils v0.0.0-20251002143259-bc988d571ff4
 	knative.dev/caching v0.0.0-20260727161800-0edbf88bc267
-	knative.dev/hack v0.0.0-20260428014158-b2a37f1b6e7b
+	knative.dev/hack v0.0.0-20261120143359-8705cd5af80b
 	knative.dev/networking v0.0.0-20260727162500-c7a7b772cac9
-	knative.dev/pkg v0.0.0-20260727151759-521cb33b33dd
+	knative.dev/pkg v0.0.0-20261128164906-ea7dd1052c14
 	sigs.k8s.io/randfill v1.0.0
 	sigs.k8s.io/yaml v1.6.0
 )
