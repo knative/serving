@@ -26,6 +26,7 @@ import (
 	netheader "knative.dev/networking/pkg/http/header"
 	netstats "knative.dev/networking/pkg/http/stats"
 	"knative.dev/serving/pkg/activator"
+	timeouthandler "knative.dev/serving/pkg/http/handler"
 )
 
 // ProxyHandler sends requests to the `next` handler at a rate controlled by
@@ -72,6 +73,10 @@ func ProxyHandler(
 			next.ServeHTTP(w, r)
 		}); err != nil {
 			waitSpan.End()
+			if timeouthandler.IsRequestTimeout(r.Context()) {
+				// The synchronous timeout owner emits the response after we unwind.
+				return
+			}
 			if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrRequestQueueFull) {
 				http.Error(w, err.Error(), http.StatusServiceUnavailable)
 			} else {
