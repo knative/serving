@@ -168,6 +168,69 @@ func TestAutoscalerScaleDownDelayNotReachable(t *testing.T) {
 	})
 }
 
+func TestAutoscalerInitialScaleRespectsScaleDownDelay(t *testing.T) {
+	reader := metric.NewManualReader()
+	mp := metric.NewMeterProvider(metric.WithReader(reader))
+	attrs := attribute.NewSet(attribute.String("foo", "bar"))
+	// No endpoints yet: this is a new revision.
+	pc := &fakePodCounter{err: errors.New("endpoints not found")}
+	metrics := &metricClient{}
+	spec := &DeciderSpec{
+		TargetValue:      10,
+		MaxScaleDownRate: 10,
+		MaxScaleUpRate:   10,
+		PanicThreshold:   100,
+		ScaleDownDelay:   5 * time.Minute,
+		InitialScale:     3,
+		Reachable:        true,
+	}
+	as := New(attrs, mp, testNamespace, testRevision, metrics, pc, spec)
+	// Endpoints appear after the decider is created.
+	pc.err = nil
+
+	// No traffic: the pods created due to initialScale must be kept for the
+	// scaleDownDelay, rather than being scaled down immediately.
+	metrics.SetStableAndPanicConcurrency(0, 0)
+	now := time.Now()
+	expectScale(t, as, now.Add(time.Second), ScaleResult{
+		ScaleValid:      true,
+		DesiredPodCount: 3,
+	})
+	expectScale(t, as, now.Add(4*time.Minute), ScaleResult{
+		ScaleValid:      true,
+		DesiredPodCount: 3,
+	})
+	expectScale(t, as, now.Add(6*time.Minute), ScaleResult{
+		ScaleValid:      true,
+		DesiredPodCount: 0,
+	})
+}
+
+func TestAutoscalerRestartDoesNotReseedInitialScale(t *testing.T) {
+	reader := metric.NewManualReader()
+	mp := metric.NewMeterProvider(metric.WithReader(reader))
+	attrs := attribute.NewSet(attribute.String("foo", "bar"))
+	// Endpoints exist: the autoscaler is being recreated for an existing revision.
+	pc := &fakePodCounter{}
+	metrics := &metricClient{}
+	spec := &DeciderSpec{
+		TargetValue:      10,
+		MaxScaleDownRate: 10,
+		MaxScaleUpRate:   10,
+		PanicThreshold:   100,
+		ScaleDownDelay:   5 * time.Minute,
+		InitialScale:     3,
+		Reachable:        true,
+	}
+	as := New(attrs, mp, testNamespace, testRevision, metrics, pc, spec)
+
+	metrics.SetStableAndPanicConcurrency(0, 0)
+	expectScale(t, as, time.Now().Add(time.Second), ScaleResult{
+		ScaleValid:      true,
+		DesiredPodCount: 0,
+	})
+}
+
 func TestAutoscalerScaleDownDelayZero(t *testing.T) {
 	reader := metric.NewManualReader()
 	mp := metric.NewMeterProvider(metric.WithReader(reader))
