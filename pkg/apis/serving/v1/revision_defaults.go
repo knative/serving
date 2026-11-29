@@ -55,18 +55,15 @@ func (rs *RevisionSpec) SetDefaults(ctx context.Context) {
 		rs.TimeoutSeconds = ptr.Int64(cfg.Defaults.RevisionTimeoutSeconds)
 	}
 
-	// Default IdleTimeoutSeconds only in case we have a non-zero default and the latter is not larger than the revision timeout.
-	// A zero default or a zero value set from the user or a nil value skips timer setup at the QP side.
+	// A non-positive legacy default leaves the queue-proxy timer disabled.
 	if rs.IdleTimeoutSeconds == nil {
-		if cfg.Defaults.RevisionIdleTimeoutSeconds < *rs.TimeoutSeconds && cfg.Defaults.RevisionIdleTimeoutSeconds != 0 {
+		if cfg.Defaults.RevisionIdleTimeoutSeconds > 0 && cfg.Defaults.RevisionIdleTimeoutSeconds < *rs.TimeoutSeconds {
 			rs.IdleTimeoutSeconds = ptr.Int64(cfg.Defaults.RevisionIdleTimeoutSeconds)
 		}
 	}
 
-	// Default ResponseStartTimeoutSeconds only in case we have a non-zero default and the latter is not larger than the revision timeout.
-	// A zero default or a zero value set from the user or a nil value skips timer setup at the QP side.
 	if rs.ResponseStartTimeoutSeconds == nil {
-		if cfg.Defaults.RevisionResponseStartTimeoutSeconds < *rs.TimeoutSeconds && cfg.Defaults.RevisionResponseStartTimeoutSeconds != 0 {
+		if cfg.Defaults.RevisionResponseStartTimeoutSeconds > 0 && cfg.Defaults.RevisionResponseStartTimeoutSeconds < *rs.TimeoutSeconds {
 			rs.ResponseStartTimeoutSeconds = ptr.Int64(cfg.Defaults.RevisionResponseStartTimeoutSeconds)
 		}
 	}
