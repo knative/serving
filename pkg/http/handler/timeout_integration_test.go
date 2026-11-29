@@ -18,6 +18,7 @@ package handler
 
 import (
 	"bufio"
+	"bytes"
 	"fmt"
 	"io"
 	"net"
@@ -61,6 +62,7 @@ func timeoutTestFrontend(t *testing.T, backend http.Handler, tf TimeoutFunc, h2 
 	t.Cleanup(f.Close)
 	return f, done
 }
+
 func waitTimeoutTestDone(t *testing.T, done <-chan struct{}) {
 	t.Helper()
 	select {
@@ -88,14 +90,14 @@ func TestTimeoutSynchronousTimers(t *testing.T) {
 						w.Header().Set("X-Final", "yes")
 					case "informational":
 						w.Header().Set("Link", "</test>")
-						w.WriteHeader(103)
+						w.WriteHeader(http.StatusEarlyHints)
 						<-r.Context().Done()
 					case "idle":
 						w.Write([]byte("first"))
 						w.(http.Flusher).Flush()
 						<-r.Context().Done()
 					case "active-stream":
-						for i := 0; i < 8; i++ {
+						for range 8 {
 							w.Write([]byte("x"))
 							w.(http.Flusher).Flush()
 							time.Sleep(25 * time.Millisecond)
@@ -110,8 +112,8 @@ func TestTimeoutSynchronousTimers(t *testing.T) {
 				body, err := io.ReadAll(res.Body)
 				waitTimeoutTestDone(t, done)
 				if mode == "idle" {
-					if err == nil {
-						t.Fatal("idle stream was not aborted")
+					if err != nil || res.StatusCode != http.StatusOK || string(body) != "firstrequest timeout" {
+						t.Fatalf("HTTP timeout must finish readably: status=%d body=%q error=%v", res.StatusCode, body, err)
 					}
 				} else if mode == "trailers" {
 					if err != nil || string(body) != "ok" || res.Trailer.Get("X-Final") != "yes" {
@@ -121,7 +123,7 @@ func TestTimeoutSynchronousTimers(t *testing.T) {
 					if err != nil || string(body) != "xxxxxxxx" {
 						t.Fatalf("body=%q err=%v", body, err)
 					}
-				} else if res.StatusCode != 504 {
+				} else if res.StatusCode != http.StatusGatewayTimeout {
 					t.Fatalf("status=%d", res.StatusCode)
 				}
 				t.Logf("status=%d body=%q err=%v", res.StatusCode, body, err)
@@ -153,7 +155,7 @@ func TestTimeoutSynchronousSlowHTTP2(t *testing.T) {
 				reader, writer := io.Pipe()
 				defer reader.Close()
 				defer writer.Close()
-				req, _ := http.NewRequest("POST", f.URL, reader)
+				req, _ := http.NewRequest(http.MethodPost, f.URL, reader)
 				req.ContentLength = 1000000
 				res, err = client.Do(req)
 			} else {
@@ -167,9 +169,11 @@ func TestTimeoutSynchronousSlowHTTP2(t *testing.T) {
 			t.Logf("request error=%v", err)
 			waitTimeoutTestDone(t, done)
 			if mode == "download" && res != nil {
-				_, bodyErr := io.ReadAll(res.Body)
-				if bodyErr == nil {
-					t.Fatal("slow HTTP/2 download was not aborted")
+				body, bodyErr := io.ReadAll(res.Body)
+				// A writable connection can finish gracefully; a truly blocked
+				// write is interrupted. Both must release the handler promptly.
+				if bodyErr == nil && !bytes.HasSuffix(body, []byte("request timeout")) {
+					t.Fatal("slow HTTP/2 download did not terminate on timeout")
 				}
 				t.Logf("download body error=%v", bodyErr)
 			}
@@ -181,12 +185,12 @@ func TestTimeoutSynchronousWebSocket(t *testing.T) {
 	for _, mode := range []string{"response-start", "idle", "active", "total"} {
 		t.Run(mode, func(t *testing.T) {
 			upgrader := websocket.Upgrader{}
-			tf := StaticTimeoutFunc(time.Second, 60*time.Millisecond, 0)
+			tf := StaticTimeoutFunc(3*time.Second, 300*time.Millisecond, 0)
 			if mode == "idle" || mode == "active" {
-				tf = StaticTimeoutFunc(time.Second, 60*time.Millisecond, 100*time.Millisecond)
+				tf = StaticTimeoutFunc(3*time.Second, 300*time.Millisecond, 300*time.Millisecond)
 			}
 			if mode == "total" {
-				tf = StaticTimeoutFunc(150*time.Millisecond, 60*time.Millisecond, 0)
+				tf = StaticTimeoutFunc(400*time.Millisecond, 300*time.Millisecond, 0)
 			}
 			f, done := timeoutTestFrontend(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				c, e := upgrader.Upgrade(w, r, nil)
@@ -204,7 +208,10 @@ func TestTimeoutSynchronousWebSocket(t *testing.T) {
 					}
 				}
 			}), tf, false)
-			c, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(f.URL, "http"), nil)
+			c, response, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(f.URL, "http"), nil)
+			if response != nil && response.Body != nil {
+				defer response.Body.Close()
+			}
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -222,7 +229,7 @@ func TestTimeoutSynchronousWebSocket(t *testing.T) {
 				t.Fatal(err)
 			}
 			if mode == "active" {
-				for i := 0; i < 8; i++ {
+				for range 15 {
 					time.Sleep(30 * time.Millisecond)
 					if e := echo(); e != nil {
 						t.Fatal(e)
@@ -232,7 +239,7 @@ func TestTimeoutSynchronousWebSocket(t *testing.T) {
 				waitTimeoutTestDone(t, done)
 				return
 			}
-			time.Sleep(220 * time.Millisecond)
+			time.Sleep(450 * time.Millisecond)
 			err = echo()
 			if mode == "response-start" {
 				if err != nil {

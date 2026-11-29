@@ -36,10 +36,13 @@ before reuse so pooled resources retain no request error references.
   timeout. Informational responses alone do not.
 - HTTP response activity resets idle timeout. After upgrade, traffic in either
   direction resets it, including I/O through the returned buffered reader/writer.
-- Before commitment, timeout emits 504. After commitment, it aborts the stream
-  rather than appending an error message. Hijacked connections are closed.
-- Ordinary panics propagate. `http.ErrAbortHandler` after our own pre-commit
-  timeout is suppressed so that the synchronous owner can still emit 504.
+- Before commitment, timeout emits 504. Started ordinary HTTP responses retain
+  their status and finish normally with the legacy timeout message, preserving
+  first-byte conformance and readable body EOF. Committed gRPC streams are reset
+  rather than corrupted with text. Hijacked connections are closed.
+- Ordinary panics propagate. After our own timeout, `http.ErrAbortHandler` is
+  suppressed when we can safely finalize HTTP: emit 504 before commitment, or
+  finish an ordinary started HTTP response. Committed gRPC aborts propagate.
 
 ## Deadlines and extensions
 
@@ -47,7 +50,8 @@ Normal requests do not change inherited I/O deadlines. Timeout expires request
 reads immediately. A committed response's writes are also interrupted immediately.
 An uncommitted error response has a bounded write/flush grace. During that grace,
 existing write deadlines are left untouched; if necessary, the watchdog expires
-writes immediately when the grace ends. It never installs a future deadline that
+writes immediately when the grace ends. Ordinary started HTTP responses get the
+same bounded grace to finish without a transport reset. It never installs a future deadline that
 could extend an earlier one. The error response is flushed before watchdog cleanup.
 
 Go has no deadline getters. Timeout therefore owns termination rather than trying
@@ -83,7 +87,9 @@ The original timeout scenarios still verify timeout messages, late-write errors,
 idle resets, total/start timeout selection and panic behavior. Their mutex gate
 used to require an abandoned inner goroutine; it now explicitly waits for context
 cancellation instead. Each scenario owns a fresh fake clock. Started-stream tests
-now expect abort rather than appended timeout text. The response-start completion
+retain their original timeout-text expectations for HTTP. A new first-byte
+regression reads the complete body, matching the conformance spoofing client;
+status-only checks would miss unexpected EOF. The response-start completion
 regression observes the first write explicitly rather than relying on a sleep.
 
 Additional tests cover cached/fresh headers on HTTP/2, fake-clock cleanup, inherited

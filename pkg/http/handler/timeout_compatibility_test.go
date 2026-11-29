@@ -20,24 +20,25 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"go.uber.org/zap"
 	"io"
-	clocktest "k8s.io/utils/clock/testing"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httptrace"
-	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"go.uber.org/zap"
+
+	clocktest "k8s.io/utils/clock/testing"
 )
 
 func TestTimeoutSynchronousFakeClock(t *testing.T) {
 	for _, kind := range []string{"total", "start", "idle"} {
 		t.Run(kind, func(t *testing.T) {
-			c := clocktest.NewFakeClock(time.Now())
+			c := &timerReadyClock{FakeClock: clocktest.NewFakeClock(time.Now()), armed: make(chan struct{}, 1)}
 			tf := StaticTimeoutFunc(10*time.Second, 0, 0)
 			if kind == "start" {
 				tf = StaticTimeoutFunc(time.Minute, 10*time.Second, 0)
@@ -45,35 +46,26 @@ func TestTimeoutSynchronousFakeClock(t *testing.T) {
 			if kind == "idle" {
 				tf = StaticTimeoutFunc(time.Minute, 0, 10*time.Second)
 			}
-			ready, done := make(chan struct{}), make(chan struct{})
-			h := timeoutTestHandlerWithClock(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { close(ready); <-r.Context().Done() }), "timeout", tf, zap.NewNop().Sugar(), c)
+			done := make(chan struct{})
+			h := timeoutTestHandlerWithClock(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+				<-r.Context().Done()
+			}), "timeout", tf, zap.NewNop().Sugar(), c)
 			rr := &deadlineRecorder{httptest.NewRecorder()}
-			go func() { defer close(done); h.ServeHTTP(rr, httptest.NewRequest("GET", "/", nil)) }()
-			<-ready
-			until := time.Now().Add(time.Second)
-			for !c.HasWaiters() {
-				if time.Now().After(until) {
-					t.Fatal("watchdog did not start")
-				}
-				runtime.Gosched()
+			go func() {
+				defer close(done)
+				h.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/", nil))
+			}()
+			select {
+			case <-c.armed:
+			case <-time.After(time.Second):
+				t.Fatal("watchdog did not arm its deadline")
 			}
 			c.Step(10 * time.Second)
-			until = time.Now().Add(time.Second)
-			for {
-				select {
-				case <-done:
-					goto expired
-				default:
-				}
-				if time.Now().After(until) {
-					t.Fatal("fake-clock timeout did not fire")
-				}
-				// FakeClock needs Step(0) to deliver a timer reset to zero
-				// concurrently with the initial Step. No further time elapses.
-				c.Step(0)
-				runtime.Gosched()
+			select {
+			case <-done:
+			case <-time.After(time.Second):
+				t.Fatal("fake-clock timeout did not fire")
 			}
-		expired:
 			if rr.Code != 504 {
 				t.Fatalf("status=%d", rr.Code)
 			}
@@ -100,7 +92,7 @@ func TestTimeoutSynchronousRequiresCooperativeHandler(t *testing.T) {
 	}), "timeout", StaticTimeoutFunc(10*time.Millisecond, 0, 0), zap.NewNop().Sugar())
 	go func() {
 		defer close(done)
-		h.ServeHTTP(&deadlineRecorder{httptest.NewRecorder()}, httptest.NewRequest("GET", "/", nil))
+		h.ServeHTTP(&deadlineRecorder{httptest.NewRecorder()}, httptest.NewRequest(http.MethodGet, "/", nil))
 	}()
 	select {
 	case <-cancelled:
@@ -125,7 +117,7 @@ func TestTimeoutSynchronousRequiresCooperativeHandler(t *testing.T) {
 func TestTimeoutSynchronousLeavesInheritedDeadlines(t *testing.T) {
 	w := &inheritedWriter{ResponseRecorder: httptest.NewRecorder()}
 	h := NewTimeoutHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("ok")) }), "timeout", StaticTimeoutFunc(time.Minute, 0, 0), zap.NewNop().Sugar())
-	h.ServeHTTP(w, httptest.NewRequest("GET", "/", nil))
+	h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/", nil))
 	if n := w.calls.Load(); n != 0 {
 		t.Fatalf("normal request overwrote inherited deadlines %d times", n)
 	}
@@ -138,6 +130,7 @@ type bufferedHijacker struct {
 }
 
 func (w *bufferedHijacker) Hijack() (net.Conn, *bufio.ReadWriter, error) { return w.conn, w.rw, nil }
+
 func TestTimeoutSynchronousPreservesHijackBuffers(t *testing.T) {
 	conn, peer := net.Pipe()
 	defer conn.Close()
@@ -165,7 +158,7 @@ func TestTimeoutSynchronousPreservesHijackBuffers(t *testing.T) {
 			t.Fatalf("pending output=%q", output.String())
 		}
 	}), "timeout", StaticTimeoutFunc(time.Minute, 0, 0), zap.NewNop().Sugar())
-	h.ServeHTTP(w, httptest.NewRequest("GET", "/", nil))
+	h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/", nil))
 }
 
 func TestTimeoutSynchronousHTTP2Reuse(t *testing.T) {
@@ -179,7 +172,7 @@ func TestTimeoutSynchronousHTTP2Reuse(t *testing.T) {
 	var previous net.Conn
 	for _, path := range []string{"/slow", "/fast", "/fast"} {
 		var connection net.Conn
-		req, _ := http.NewRequest("GET", f.URL+path, nil)
+		req, _ := http.NewRequest(http.MethodGet, f.URL+path, nil)
 		req = req.WithContext(httptrace.WithClientTrace(req.Context(), &httptrace.ClientTrace{GotConn: func(i httptrace.GotConnInfo) { connection = i.Conn }}))
 		res, err := f.Client().Do(req)
 		if err != nil {
@@ -224,7 +217,7 @@ func TestTimeoutSynchronousHTTP2Disconnect(t *testing.T) {
 			}), StaticTimeoutFunc(5*time.Second, 0, 0), true)
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			req, _ := http.NewRequestWithContext(ctx, "GET", f.URL, nil)
+			req, _ := http.NewRequestWithContext(ctx, http.MethodGet, f.URL, nil)
 			result := make(chan error, 1)
 			headers := make(chan struct{})
 			go func() {
@@ -253,7 +246,7 @@ func TestTimeoutSynchronousHTTP2Disconnect(t *testing.T) {
 			}
 			waitTimeoutTestDone(t, done)
 			var reused bool
-			fast, _ := http.NewRequest("GET", f.URL+"/fast", nil)
+			fast, _ := http.NewRequest(http.MethodGet, f.URL+"/fast", nil)
 			fast = fast.WithContext(httptrace.WithClientTrace(fast.Context(), &httptrace.ClientTrace{GotConn: func(i httptrace.GotConnInfo) { reused = i.Reused }}))
 			res, err := f.Client().Do(fast)
 			if err != nil {
@@ -262,7 +255,7 @@ func TestTimeoutSynchronousHTTP2Disconnect(t *testing.T) {
 			io.ReadAll(res.Body)
 			res.Body.Close()
 			waitTimeoutTestDone(t, done)
-			if res.StatusCode != 200 || !reused {
+			if res.StatusCode != http.StatusOK || !reused {
 				t.Fatalf("after disconnect status=%d reused=%v", res.StatusCode, reused)
 			}
 		})

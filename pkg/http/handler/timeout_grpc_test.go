@@ -18,6 +18,7 @@ package handler
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -63,7 +64,7 @@ func (*timeoutHealthServer) Watch(req *health.HealthCheckRequest, stream grpc.Se
 		<-stream.Context().Done()
 		return status.FromContextError(stream.Context().Err()).Err()
 	}
-	for i := 0; i < 8; i++ {
+	for range 8 {
 		if err := stream.Send(&health.HealthCheckResponse{Status: health.HealthCheckResponse_SERVING}); err != nil {
 			return err
 		}
@@ -123,7 +124,7 @@ func TestTimeoutGRPCActiveStream(t *testing.T) {
 	count := 0
 	for {
 		_, err := stream.Recv()
-		if err == io.EOF {
+		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {
@@ -181,7 +182,7 @@ func TestTimeoutGRPCProxyDeadline(t *testing.T) {
 				_, err = client.Check(ctx, &health.HealthCheckRequest{Service: service})
 			}
 			code := status.Code(err)
-			if code != codes.Internal && !(service == "stall" && code == codes.Unavailable) {
+			if code != codes.Internal && (service != "stall" || code != codes.Unavailable) {
 				t.Fatalf("proxy timeout status=%v, want Internal (or Unavailable before commitment)", err)
 			}
 			t.Logf("proxy timeout observed as %v: %v", status.Code(err), err)

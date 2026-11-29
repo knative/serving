@@ -17,14 +17,16 @@ limitations under the License.
 package handler
 
 import (
-	"go.uber.org/zap"
-	"k8s.io/utils/clock"
-	pkgnet "knative.dev/pkg/network"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
 	"time"
+
+	"go.uber.org/zap"
+	"k8s.io/utils/clock"
+	clocktest "k8s.io/utils/clock/testing"
+	pkgnet "knative.dev/pkg/network"
 )
 
 func timeoutTestProxy(target string) *httputil.ReverseProxy {
@@ -46,8 +48,34 @@ func timeoutTestProxy(target string) *httputil.ReverseProxy {
 	}
 	return proxy
 }
+
 func timeoutTestHandlerWithClock(h http.Handler, msg string, tf TimeoutFunc, log *zap.SugaredLogger, c clock.Clock) http.Handler {
 	return &timeoutHandler{handler: h, body: msg, timeoutFunc: tf, logger: log, clock: c}
+}
+
+// timerReadyClock exposes when the watchdog has actually armed its deadline.
+// HasWaiters alone also sees the initial placeholder timer and can race Reset.
+type timerReadyClock struct {
+	*clocktest.FakeClock
+	armed chan struct{}
+}
+
+func (c *timerReadyClock) NewTimer(delay time.Duration) clock.Timer {
+	return &timerReadyTimer{Timer: c.FakeClock.NewTimer(delay), armed: c.armed}
+}
+
+type timerReadyTimer struct {
+	clock.Timer
+	armed chan struct{}
+}
+
+func (t *timerReadyTimer) Reset(delay time.Duration) bool {
+	active := t.Timer.Reset(delay)
+	select {
+	case t.armed <- struct{}{}:
+	default:
+	}
+	return active
 }
 
 // The fake-clock tests exercise cancellation and timer cleanup independently of

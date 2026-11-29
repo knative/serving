@@ -44,7 +44,7 @@ func TestTimeoutCachedHeaders(t *testing.T) {
 				if !cached {
 					header = w.Header()
 				}
-				for i := 0; i < 1000; i++ {
+				for range 1000 {
 					header.Set("X-Late", "value")
 					header.Del("X-Late")
 				}
@@ -65,7 +65,7 @@ func TestTimeoutCachedHeaders(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if res.StatusCode != 504 || string(body) != "timeout" {
+			if res.StatusCode != http.StatusGatewayTimeout || string(body) != "timeout" {
 				t.Fatalf("status=%d body=%q", res.StatusCode, body)
 			}
 		})
@@ -91,6 +91,7 @@ func (w *blockedTimeoutWriter) SetWriteDeadline(d time.Time) error {
 	w.once.Do(func() { close(w.release) })
 	return nil
 }
+
 func (w *blockedTimeoutWriter) Write(p []byte) (int, error) {
 	<-w.release
 	return 0, os.ErrDeadlineExceeded
@@ -103,11 +104,13 @@ func TestTimeoutErrorWriteGrace(t *testing.T) {
 	start := time.Now()
 	func() {
 		defer func() {
-			if p := recover(); p != http.ErrAbortHandler {
+			p := recover()
+			panicErr, ok := p.(error)
+			if !ok || !errors.Is(panicErr, http.ErrAbortHandler) {
 				t.Errorf("panic=%v", p)
 			}
 		}()
-		h.ServeHTTP(w, httptest.NewRequest("GET", "/", nil))
+		h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/", nil))
 	}()
 	if time.Since(start) > time.Second {
 		t.Fatal("error write was not bounded")
@@ -144,9 +147,9 @@ func TestTimeoutBufferedTunnelActivity(t *testing.T) {
 			}
 		}
 	}), "timeout", StaticTimeoutFunc(2*time.Second, 50*time.Millisecond, 100*time.Millisecond), zap.NewNop().Sugar())
-	go func() { defer close(done); h.ServeHTTP(w, httptest.NewRequest("GET", "/", nil)) }()
+	go func() { defer close(done); h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/", nil)) }()
 	<-ready
-	for i := 0; i < 10; i++ {
+	for i := range 10 {
 		peer.SetWriteDeadline(time.Now().Add(time.Second))
 		if _, err := peer.Write([]byte("x")); err != nil {
 			t.Fatalf("frame %d: %v", i, err)
@@ -168,7 +171,7 @@ func TestTimeoutBufferedTunnelActivity(t *testing.T) {
 // A late application status must not bypass the cancellation guard. Only the
 // explicit proxy timeout response is permitted, and it cannot be emitted twice.
 func TestTimeoutExplicitErrorResponse(t *testing.T) {
-	var recorder = httptest.NewRecorder()
+	recorder := httptest.NewRecorder()
 	h := NewTimeoutHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		<-r.Context().Done()
 		w.WriteHeader(http.StatusGatewayTimeout)
@@ -182,7 +185,7 @@ func TestTimeoutExplicitErrorResponse(t *testing.T) {
 			t.Error("duplicate timeout response accepted")
 		}
 	}), "fallback", StaticTimeoutFunc(10*time.Millisecond, 0, 0), zap.NewNop().Sugar())
-	h.ServeHTTP(recorder, httptest.NewRequest("GET", "/", nil))
+	h.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/", nil))
 	if recorder.Code != 504 || recorder.Body.String() != "expected\n" {
 		t.Fatalf("status=%d body=%q", recorder.Code, recorder.Body.String())
 	}
@@ -201,7 +204,7 @@ func TestTimeoutInheritedCancellation(t *testing.T) {
 		http.Error(w, "upstream deadline", http.StatusBadGateway)
 	}), "timeout", StaticTimeoutFunc(time.Second, 0, 0), zap.NewNop().Sugar())
 	rr := httptest.NewRecorder()
-	h.ServeHTTP(rr, httptest.NewRequest("GET", "/", nil).WithContext(ctx))
+	h.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/", nil).WithContext(ctx))
 	if rr.Code != 502 {
 		t.Fatalf("status=%d", rr.Code)
 	}
@@ -210,7 +213,7 @@ func TestTimeoutInheritedCancellation(t *testing.T) {
 func TestTimeoutDisabled(t *testing.T) {
 	h := NewTimeoutHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("ok")) }), "timeout", StaticTimeoutFunc(0, 0, 0), zap.NewNop().Sugar())
 	rr := httptest.NewRecorder()
-	h.ServeHTTP(rr, httptest.NewRequest("GET", "/", nil))
+	h.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/", nil))
 	if rr.Code != 200 || rr.Body.String() != "ok" {
 		t.Fatalf("status=%d body=%q", rr.Code, rr.Body.String())
 	}

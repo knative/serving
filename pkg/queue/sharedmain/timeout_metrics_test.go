@@ -18,18 +18,20 @@ package sharedmain
 
 import (
 	"context"
-	"go.opentelemetry.io/otel/sdk/metric"
-	"go.opentelemetry.io/otel/sdk/metric/metricdata"
-	"go.opentelemetry.io/otel/sdk/trace"
-	"go.uber.org/zap"
 	"io"
-	netstats "knative.dev/networking/pkg/http/stats"
-	timeouthandler "knative.dev/serving/pkg/http/handler"
-	"knative.dev/serving/pkg/queue"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
+
+	"go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
+	"go.opentelemetry.io/otel/sdk/trace"
+	"go.uber.org/zap"
+
+	netstats "knative.dev/networking/pkg/http/stats"
+	timeouthandler "knative.dev/serving/pkg/http/handler"
+	"knative.dev/serving/pkg/queue"
 )
 
 func TestSynchronousPreservesAppMetricDuration(t *testing.T) {
@@ -78,6 +80,7 @@ func TestSynchronousPreservesAppMetricDuration(t *testing.T) {
 	if err = reader.Collect(context.Background(), &rm); err != nil {
 		t.Fatal(err)
 	}
+	found := false
 	for _, scope := range rm.ScopeMetrics {
 		for _, m := range scope.Metrics {
 			if h, ok := m.Data.(metricdata.Histogram[float64]); ok {
@@ -86,10 +89,12 @@ func TestSynchronousPreservesAppMetricDuration(t *testing.T) {
 						t.Fatalf("app metric included queue wait: %f seconds", p.Sum)
 					}
 					t.Logf("end-to-end=%s app duration=%f seconds", time.Since(start), p.Sum)
-					return
+					found = true
 				}
 			}
 		}
 	}
-	t.Fatal("app duration histogram missing")
+	if !found {
+		t.Fatal("app duration histogram missing")
+	}
 }

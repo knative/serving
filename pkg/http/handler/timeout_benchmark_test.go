@@ -17,17 +17,18 @@ limitations under the License.
 package handler
 
 import (
-	"go.uber.org/zap"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
+
+	"go.uber.org/zap"
 )
 
 func BenchmarkTimeoutOverheadParallel(b *testing.B) {
 	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("ok")) })
 	h := NewTimeoutHandler(next, "timeout", StaticTimeoutFunc(time.Minute, time.Minute, time.Minute), zap.NewNop().Sugar())
-	req := httptest.NewRequest("GET", "/", nil)
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
 	b.ReportAllocs()
 	b.ResetTimer()
 	b.RunParallel(func(pb *testing.PB) {
@@ -42,10 +43,10 @@ func BenchmarkTimeoutOverheadParallel(b *testing.B) {
 func BenchmarkTimeoutOverhead(b *testing.B) {
 	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("ok")) })
 	h := NewTimeoutHandler(next, "timeout", StaticTimeoutFunc(time.Minute, time.Minute, time.Minute), zap.NewNop().Sugar())
-	req := httptest.NewRequest("GET", "/", nil)
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
 	b.ReportAllocs()
 	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
+	for range b.N {
 		h.ServeHTTP(&deadlineRecorder{httptest.NewRecorder()}, req)
 	}
 }

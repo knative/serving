@@ -41,6 +41,7 @@ type timeoutWriter struct {
 	handlerDone     bool // No new timeout can win after handler completion.
 	stopRequested   bool // Watchdog can stop after any timeout response is flushed.
 	timeoutResponse bool
+	abortStream     bool // Committed gRPC data cannot be followed by timeout text.
 	lastWriteTime   time.Time
 	conn            net.Conn
 	wake            chan struct{}
@@ -51,6 +52,7 @@ type timeoutResponseState struct {
 	started     bool
 	hijacked    bool
 	responded   bool
+	abortStream bool
 	deadlineErr error
 }
 
@@ -66,10 +68,10 @@ func (tw *timeoutWriter) notify() {
 	}
 }
 
-func (tw *timeoutWriter) canRespondAfterTimeout() bool {
+func (tw *timeoutWriter) canCompleteAfterTimeout() bool {
 	tw.mu.Lock()
 	defer tw.mu.Unlock()
-	return tw.timedOut && !tw.started && tw.conn == nil
+	return tw.timedOut && tw.conn == nil && (!tw.started || !tw.abortStream)
 }
 
 func (tw *timeoutWriter) reserveTimeoutResponse() bool {
@@ -91,6 +93,7 @@ func (tw *timeoutWriter) finishHandler(watchdog *timeoutWatchdog) timeoutRespons
 		started:     tw.started,
 		hijacked:    tw.conn != nil,
 		responded:   tw.timeoutResponse,
+		abortStream: tw.abortStream,
 		deadlineErr: watchdog.deadlineErr,
 	}
 }
@@ -205,7 +208,7 @@ func (c *timeoutConn) Write(p []byte) (int, error) {
 	return c.Conn.Write(p)
 }
 
-// These helpers model timeout transitions without rewriting started responses.
+// These helpers model timeout transitions without changing committed status.
 // The production watchdog only marks timedOut; the handler writes the response.
 func (tw *timeoutWriter) tryTimeoutAndWriteError(msg string) bool {
 	tw.mu.Lock()
@@ -241,10 +244,16 @@ func (tw *timeoutWriter) tryIdleTimeoutAndWriteError(now time.Time, idle time.Du
 	return true, 0
 }
 
-// Caller serializes state. Never append an error body to a committed response.
+// Caller serializes state. Preserve HTTP timeout text, but never append to gRPC.
 func (tw *timeoutWriter) timeoutAndWriteError(msg string) {
 	tw.timedOut = true
+	if tw.conn != nil {
+		return // HTTP error bodies cannot be written after hijacking.
+	}
 	if tw.started {
+		if !tw.abortStream {
+			_, _ = io.WriteString(tw.w, msg)
+		}
 		return
 	}
 	tw.w.WriteHeader(http.StatusGatewayTimeout)

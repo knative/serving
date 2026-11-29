@@ -21,6 +21,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -44,21 +45,22 @@ type timeoutHandler struct {
 	watchdogs sync.Pool
 }
 
-type requestTimeout string
+type requestTimeoutError string
 
-func (e requestTimeout) Error() string        { return string(e) + " timeout" }
-func (e requestTimeout) Is(target error) bool { return target == context.DeadlineExceeded }
+func (e requestTimeoutError) Error() string        { return string(e) + " timeout" }
+func (e requestTimeoutError) Is(target error) bool { return target == context.DeadlineExceeded }
 
 // IsRequestTimeout distinguishes our timeout from cancellation by another owner.
 func IsRequestTimeout(ctx context.Context) bool {
-	var timeout requestTimeout
+	var timeout requestTimeoutError
 	return errors.As(context.Cause(ctx), &timeout)
 }
 
 // NewTimeoutHandler applies streaming request timeouts. The inner handler runs
 // synchronously and must honor cancellation, including in custom transports.
-// Before response commitment a timeout produces 504; afterward it aborts the
-// stream. WebSocket traffic in either direction resets the idle timeout.
+// Before response commitment a timeout produces 504. Started HTTP responses
+// finish with the timeout message; committed gRPC streams are aborted rather
+// than corrupted with text. WebSocket traffic in either direction resets idle.
 //
 // The watchdog cancels work and interrupts I/O but never writes the response.
 // Normal requests leave inherited deadlines untouched. On timeout, deadline
@@ -111,6 +113,7 @@ func (h *timeoutHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		clock:         h.clock,
 		lastWriteTime: settings.startedAt,
 		wake:          watchdog.wake,
+		abortStream:   isGRPCRequest(r),
 	}
 	go h.watchRequest(writer, watchdog, cancel, settings)
 	defer h.releaseWatchdog(writer, watchdog)
@@ -125,7 +128,8 @@ func (h *timeoutHandler) serveInner(writer *timeoutWriter, r *http.Request) {
 			// An aborted upstream operation after our pre-commit timeout must
 			// not prevent the response owner from emitting 504. Other panics
 			// propagate as they do in net/http.
-			if recovered != http.ErrAbortHandler || !writer.canRespondAfterTimeout() {
+			panicErr, isError := recovered.(error)
+			if !isError || !errors.Is(panicErr, http.ErrAbortHandler) || !writer.canCompleteAfterTimeout() {
 				panic(recovered)
 			}
 		}
@@ -146,7 +150,17 @@ func (h *timeoutHandler) completeResponse(writer *timeoutWriter, watchdog *timeo
 		h.logger.Errorw("Unable to interrupt timed-out I/O", "error", state.deadlineErr)
 	}
 	if state.started {
-		panic(http.ErrAbortHandler)
+		if state.abortStream {
+			panic(http.ErrAbortHandler)
+		}
+		// Preserve HTTP conformance: once headers have been sent, return a
+		// normally terminated response rather than a transport reset. The
+		// synchronous owner appends the legacy timeout message after the
+		// inner handler has stopped accessing the response writer.
+		// #nosec G705 -- h.body is trusted handler configuration, not request input.
+		_, _ = io.WriteString(writer.w, h.body)
+		flushTimeoutResponse(writer.w)
+		return
 	}
 
 	closeHTTP1Connection(writer.w, r)
@@ -158,9 +172,18 @@ func (h *timeoutHandler) completeResponse(writer *timeoutWriter, watchdog *timeo
 	headers.Set("Content-Type", "text/plain; charset=utf-8")
 	headers.Set("X-Content-Type-Options", "nosniff")
 	writer.w.WriteHeader(http.StatusGatewayTimeout)
+	// #nosec G705 -- h.body is trusted handler configuration, not request input.
 	_, _ = io.WriteString(writer.w, h.body)
 	// Keep the watchdog alive through flush so the error write is bounded.
 	flushTimeoutResponse(writer.w)
+}
+
+func isGRPCRequest(r *http.Request) bool {
+	mediaType, _, _ := strings.Cut(r.Header.Get("Content-Type"), ";")
+	mediaType = strings.TrimSpace(mediaType)
+	const prefix = "application/grpc"
+	return len(mediaType) >= len(prefix) && strings.EqualFold(mediaType[:len(prefix)], prefix) &&
+		(len(mediaType) == len(prefix) || mediaType[len(prefix)] == '+' || mediaType[len(prefix)] == '-')
 }
 
 func closeHTTP1Connection(w http.ResponseWriter, r *http.Request) {

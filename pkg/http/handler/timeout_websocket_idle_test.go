@@ -47,14 +47,17 @@ func TestTimeoutSynchronousWebSocketIncomingResetsIdle(t *testing.T) {
 		}
 	}), StaticTimeoutFunc(2*time.Second, 60*time.Millisecond, 100*time.Millisecond), false)
 
-	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(frontend.URL, "http"), nil)
+	conn, response, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(frontend.URL, "http"), nil)
+	if response != nil && response.Body != nil {
+		defer response.Body.Close()
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer conn.Close()
 
 	// Keep sending for several idle intervals without receiving any frames.
-	for i := 0; i < 12; i++ {
+	for i := range 12 {
 		conn.SetWriteDeadline(time.Now().Add(time.Second))
 		if err := conn.WriteMessage(websocket.TextMessage, []byte("one-way")); err != nil {
 			t.Fatalf("frame %d: %v", i, err)

@@ -60,7 +60,7 @@ func TestTimeoutWatchdogReuse(t *testing.T) {
 		}
 	}), "timeout", StaticTimeoutFunc(20*time.Millisecond, 0, 0), zap.NewNop().Sugar()).(*timeoutHandler)
 	defer late.Wait()
-	for i := 0; i < 30; i++ {
+	for i := range 30 {
 		path := []string{"/normal", "/timeout", "/panic"}[i%3]
 		rr := &deadlineRecorder{httptest.NewRecorder()}
 		var writer http.ResponseWriter = rr
@@ -71,14 +71,15 @@ func TestTimeoutWatchdogReuse(t *testing.T) {
 			defer func() {
 				p := recover()
 				if path == "/panic" {
-					if p != marker {
+					panicErr, ok := p.(error)
+					if !ok || !errors.Is(panicErr, marker) {
 						t.Errorf("panic=%v", p)
 					}
 				} else if p != nil {
 					t.Errorf("unexpected panic=%v", p)
 				}
 			}()
-			h.ServeHTTP(writer, httptest.NewRequest("GET", path, nil))
+			h.ServeHTTP(writer, httptest.NewRequest(http.MethodGet, path, nil))
 		}()
 		previous.mu.Lock()
 		detached := previous.wake == nil
@@ -119,7 +120,7 @@ func TestTimeoutWatchdogReuse(t *testing.T) {
 		late.Add(1)
 		go func(old *timeoutWriter) {
 			defer late.Done()
-			for n := 0; n < 1000; n++ {
+			for range 1000 {
 				old.activity()
 			}
 		}(previous)

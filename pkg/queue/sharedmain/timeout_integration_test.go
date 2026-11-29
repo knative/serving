@@ -78,7 +78,7 @@ func TestSynchronousProductionChain(t *testing.T) {
 	}
 	defer res.Body.Close()
 	io.ReadAll(res.Body)
-	if res.StatusCode != 504 {
+	if res.StatusCode != http.StatusGatewayTimeout {
 		t.Fatalf("status=%d", res.StatusCode)
 	}
 	assertTimeoutMetric(t, reader, 504)
