@@ -1,4 +1,4 @@
-# Generated when HEAD was 2f6ecb4d5c3e6c9d286f0c4aad36174e1f5c032b
+# Generated when HEAD was ef7cc85993ec3a3e869a92d3c375131b4a40156a
 #
 # Copyright 2019 The Knative Authors
 #
@@ -22,7 +22,7 @@ metadata:
   labels:
     app.kubernetes.io/component: net-istio
     app.kubernetes.io/name: knative-serving
-    app.kubernetes.io/version: "20261127-2f6ecb4d"
+    app.kubernetes.io/version: "20261130-ef7cc859"
     serving.knative.dev/controller: "true"
     networking.knative.dev/ingress-provider: istio
 rules:
@@ -59,7 +59,7 @@ metadata:
   labels:
     app.kubernetes.io/component: net-istio
     app.kubernetes.io/name: knative-serving
-    app.kubernetes.io/version: "20261127-2f6ecb4d"
+    app.kubernetes.io/version: "20261130-ef7cc859"
     networking.knative.dev/ingress-provider: istio
 spec:
   selector:
@@ -103,7 +103,7 @@ metadata:
   labels:
     app.kubernetes.io/component: net-istio
     app.kubernetes.io/name: knative-serving
-    app.kubernetes.io/version: "20261127-2f6ecb4d"
+    app.kubernetes.io/version: "20261130-ef7cc859"
     networking.knative.dev/ingress-provider: istio
 spec:
   selector:
@@ -124,7 +124,7 @@ metadata:
   labels:
     app.kubernetes.io/component: net-istio
     app.kubernetes.io/name: knative-serving
-    app.kubernetes.io/version: "20261127-2f6ecb4d"
+    app.kubernetes.io/version: "20261130-ef7cc859"
     networking.knative.dev/ingress-provider: istio
     experimental.istio.io/disable-gateway-port-translation: "true"
 spec:
@@ -162,7 +162,7 @@ metadata:
   labels:
     app.kubernetes.io/component: net-istio
     app.kubernetes.io/name: knative-serving
-    app.kubernetes.io/version: "20261127-2f6ecb4d"
+    app.kubernetes.io/version: "20261130-ef7cc859"
     networking.knative.dev/ingress-provider: istio
 data:
   # TODO(nghia): Extract the .svc.cluster.local suffix into its own config.
@@ -288,7 +288,7 @@ metadata:
   labels:
     app.kubernetes.io/component: net-istio
     app.kubernetes.io/name: knative-serving
-    app.kubernetes.io/version: "20261127-2f6ecb4d"
+    app.kubernetes.io/version: "20261130-ef7cc859"
     networking.knative.dev/ingress-provider: istio
 spec:
   selector:
@@ -306,7 +306,7 @@ metadata:
   labels:
     app.kubernetes.io/component: net-istio
     app.kubernetes.io/name: knative-serving
-    app.kubernetes.io/version: "20261127-2f6ecb4d"
+    app.kubernetes.io/version: "20261130-ef7cc859"
     networking.knative.dev/ingress-provider: istio
 spec:
   selector:
@@ -339,7 +339,7 @@ metadata:
   labels:
     app.kubernetes.io/component: net-istio
     app.kubernetes.io/name: knative-serving
-    app.kubernetes.io/version: "20261127-2f6ecb4d"
+    app.kubernetes.io/version: "20261130-ef7cc859"
     networking.knative.dev/ingress-provider: istio
 spec:
   selector:
@@ -356,14 +356,14 @@ spec:
         app: net-istio-controller
         app.kubernetes.io/component: net-istio
         app.kubernetes.io/name: knative-serving
-        app.kubernetes.io/version: "20261127-2f6ecb4d"
+        app.kubernetes.io/version: "20261130-ef7cc859"
     spec:
       serviceAccountName: controller
       containers:
         - name: controller
           # This is the Go import path for the binary that is containerized
           # and substituted here.
-          image: gcr.io/knative-nightly/knative.dev/net-istio/cmd/controller@sha256:e99898b6866f4232e8bd626c858b4127560bb1784644dc01307a57b3cab99086
+          image: gcr.io/knative-nightly/knative.dev/net-istio/cmd/controller@sha256:ed7822195a415f0e6784449b44aedc3a177caccf2f45eb86717a64597ee929d7
           resources:
             requests:
               cpu: 30m
@@ -442,7 +442,7 @@ metadata:
   labels:
     app.kubernetes.io/component: net-istio
     app.kubernetes.io/name: knative-serving
-    app.kubernetes.io/version: "20261127-2f6ecb4d"
+    app.kubernetes.io/version: "20261130-ef7cc859"
     networking.knative.dev/ingress-provider: istio
 spec:
   selector:
@@ -456,14 +456,14 @@ spec:
         role: net-istio-webhook
         app.kubernetes.io/component: net-istio
         app.kubernetes.io/name: knative-serving
-        app.kubernetes.io/version: "20261127-2f6ecb4d"
+        app.kubernetes.io/version: "20261130-ef7cc859"
     spec:
       serviceAccountName: controller
       containers:
         - name: webhook
           # This is the Go import path for the binary that is containerized
           # and substituted here.
-          image: gcr.io/knative-nightly/knative.dev/net-istio/cmd/webhook@sha256:b6179ba8ce4c49fca6c2a52718477fe7967fee2a006ed2cecf2751428ae58d08
+          image: gcr.io/knative-nightly/knative.dev/net-istio/cmd/webhook@sha256:128612aed24023e3c631d27d67c249c41b957715397c8789281dc56fc4320005
           resources:
             requests:
               cpu: 20m
@@ -541,7 +541,7 @@ metadata:
   labels:
     app.kubernetes.io/component: net-istio
     app.kubernetes.io/name: knative-serving
-    app.kubernetes.io/version: "20261127-2f6ecb4d"
+    app.kubernetes.io/version: "20261130-ef7cc859"
     networking.knative.dev/ingress-provider: istio
 
 ---
@@ -568,7 +568,7 @@ metadata:
     role: net-istio-webhook
     app.kubernetes.io/component: net-istio
     app.kubernetes.io/name: knative-serving
-    app.kubernetes.io/version: "20261127-2f6ecb4d"
+    app.kubernetes.io/version: "20261130-ef7cc859"
     networking.knative.dev/ingress-provider: istio
 spec:
   ports:
@@ -607,7 +607,7 @@ metadata:
   labels:
     app.kubernetes.io/component: net-istio
     app.kubernetes.io/name: knative-serving
-    app.kubernetes.io/version: "20261127-2f6ecb4d"
+    app.kubernetes.io/version: "20261130-ef7cc859"
     networking.knative.dev/ingress-provider: istio
 webhooks:
   - admissionReviewVersions:
@@ -646,7 +646,7 @@ metadata:
   labels:
     app.kubernetes.io/component: net-istio
     app.kubernetes.io/name: knative-serving
-    app.kubernetes.io/version: "20261127-2f6ecb4d"
+    app.kubernetes.io/version: "20261130-ef7cc859"
     networking.knative.dev/ingress-provider: istio
 webhooks:
   - admissionReviewVersions:
