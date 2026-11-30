@@ -8,7 +8,7 @@ metadata:
     networking.knative.dev/ingress-provider: contour
     app.kubernetes.io/component: net-contour
     app.kubernetes.io/name: knative-serving
-    app.kubernetes.io/version: "20261127-44ccd99d"
+    app.kubernetes.io/version: "20261130-d5a30f1f"
     serving.knative.dev/controller: "true"
 rules:
   - apiGroups: ["projectcontour.io"]
@@ -38,7 +38,7 @@ metadata:
     networking.knative.dev/ingress-provider: contour
     app.kubernetes.io/component: net-contour
     app.kubernetes.io/name: knative-serving
-    app.kubernetes.io/version: "20261127-44ccd99d"
+    app.kubernetes.io/version: "20261130-d5a30f1f"
 data:
   _example: |
     ################################
@@ -111,7 +111,7 @@ metadata:
     networking.knative.dev/ingress-provider: contour
     app.kubernetes.io/component: net-contour
     app.kubernetes.io/name: knative-serving
-    app.kubernetes.io/version: "20261127-44ccd99d"
+    app.kubernetes.io/version: "20261130-d5a30f1f"
 spec:
   replicas: 1
   selector:
@@ -123,14 +123,14 @@ spec:
         app: net-contour-controller
         app.kubernetes.io/component: net-contour
         app.kubernetes.io/name: knative-serving
-        app.kubernetes.io/version: "20261127-44ccd99d"
+        app.kubernetes.io/version: "20261130-d5a30f1f"
     spec:
       serviceAccountName: controller
       containers:
         - name: controller
           # This is the Go import path for the binary that is containerized
           # and substituted here.
-          image: gcr.io/knative-nightly/knative.dev/net-contour/cmd/controller@sha256:f997510f6cd808970934a50eb12a5c306b7a69153bd4afa345b6ac51ce21ecc6
+          image: gcr.io/knative-nightly/knative.dev/net-contour/cmd/controller@sha256:e1449344ee87d4b3770e8d22b3015f0d238ae802f5af2991e5512826c85cecd0
           resources:
             requests:
               cpu: 40m
@@ -174,7 +174,7 @@ metadata:
     networking.knative.dev/ingress-provider: contour
     app.kubernetes.io/component: net-contour
     app.kubernetes.io/name: knative-serving
-    app.kubernetes.io/version: "20261127-44ccd99d"
+    app.kubernetes.io/version: "20261130-d5a30f1f"
 spec:
   delegations:
     - secretName: routing-serving-certs
