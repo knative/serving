@@ -49,6 +49,7 @@ import (
 	"knative.dev/pkg/controller"
 	"knative.dev/pkg/logging"
 	"knative.dev/pkg/logging/logkey"
+	pkgnetwork "knative.dev/pkg/network"
 	"knative.dev/pkg/reconciler"
 	"knative.dev/serving/pkg/apis/serving"
 	revisioninformer "knative.dev/serving/pkg/client/injection/informers/serving/v1/revision"
@@ -207,7 +208,7 @@ func (rw *revisionWatcher) probe(ctx context.Context, dest string) (pass bool, n
 			netprober.WithHeader(netheader.PassthroughLoadbalancingKey, "true"))
 	}
 
-	match, err := netprober.Do(ctx, rw.transport, httpDest.String(), options...)
+	match, err := netprober.Do(pkgnetwork.WithSingleAttemptDial(ctx), rw.transport, httpDest.String(), options...)
 	return match, notMesh, err
 }
 
