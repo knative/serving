@@ -188,7 +188,7 @@ jobs:
     - name: Install Dependencies
       run: |
         echo "::group:: install gotestsum ${GOTESTSUM_VERSION}"
-        curl -L https://github.com/gotestyourself/gotestsum/releases/download/v${GOTESTSUM_VERSION}/gotestsum_${GOTESTSUM_VERSION}_linux_amd64.tar.gz | tar xzf - gotestsum
+        curl -vvL https://github.com/gotestyourself/gotestsum/releases/download/v${GOTESTSUM_VERSION}/gotestsum_${GOTESTSUM_VERSION}_linux_amd64.tar.gz | tar xzf - gotestsum
         chmod +x ./gotestsum
         sudo mv gotestsum /usr/local/bin
         echo "::endgroup::"
