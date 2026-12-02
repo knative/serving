@@ -86,6 +86,7 @@ func defaultFeaturesConfig() *Features {
 		PodSpecTopologySpreadConstraints: Disabled,
 		PodSpecHostAliases:               Disabled,
 		PodSpecFieldRef:                  Disabled,
+		PodSpecFileKeyRef:                Disabled,
 		PodSpecNodeSelector:              Disabled,
 		PodSpecRuntimeClassName:          Disabled,
 		PodSpecSecurityContext:           Disabled,

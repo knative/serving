@@ -337,7 +337,11 @@ func validateEnvValueFrom(ctx context.Context, source *corev1.EnvVarSource) *api
 		return nil
 	}
 	features := config.FromContextOrDefaults(ctx).Features
-	return apis.CheckDisallowedFields(*source, *EnvVarSourceMask(source, features.PodSpecFieldRef != config.Disabled))
+	return apis.CheckDisallowedFields(*source, *EnvVarSourceMask(
+		source,
+		features.PodSpecFieldRef != config.Disabled,
+		features.PodSpecFileKeyRef != config.Disabled,
+	))
 }
 
 func getReservedEnvVarsPerContainerType(ctx context.Context) sets.Set[string] {
