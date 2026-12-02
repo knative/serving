@@ -207,6 +207,12 @@ spec:
                                   type: object
                                   x-kubernetes-map-type: atomic
                                   x-kubernetes-preserve-unknown-fields: true
+                                fileKeyRef:
+                                  description: |-
+                                    This is accessible behind a feature flag - kubernetes.podspec-filekeyref
+                                  type: object
+                                  x-kubernetes-map-type: atomic
+                                  x-kubernetes-preserve-unknown-fields: true
                                 resourceFieldRef:
                                   description: |-
                                     This is accessible behind a feature flag - kubernetes.podspec-fieldref

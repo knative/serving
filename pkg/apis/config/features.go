@@ -56,6 +56,7 @@ const (
 	FeaturePodSpecDNSPolicy                 = "kubernetes.podspec-dnspolicy"
 	FeaturePodSpecEmptyDir                  = "kubernetes.podspec-volumes-emptydir"
 	FeaturePodSpecFieldRef                  = "kubernetes.podspec-fieldref"
+	FeaturePodSpecFileKeyRef                = "kubernetes.podspec-filekeyref"
 	FeaturePodSpecHostAliases               = "kubernetes.podspec-hostaliases"
 	FeaturePodSpecHostIPC                   = "kubernetes.podspec-hostipc"
 	FeaturePodSpecHostNetwork               = "kubernetes.podspec-hostnetwork"
@@ -134,6 +135,7 @@ func NewFeaturesConfigFromMap(data map[string]string) (*Features, error) {
 		asFlag(FeaturePodSpecDNSPolicy, &nc.PodSpecDNSPolicy),
 		asFlag(FeaturePodSpecEmptyDir, &nc.PodSpecVolumesEmptyDir),
 		asFlag(FeaturePodSpecFieldRef, &nc.PodSpecFieldRef),
+		asFlag(FeaturePodSpecFileKeyRef, &nc.PodSpecFileKeyRef),
 		asFlag(FeaturePodSpecHostAliases, &nc.PodSpecHostAliases),
 		asFlag(FeaturePodSpecHostIPC, &nc.PodSpecHostIPC),
 		asFlag(FeaturePodSpecHostNetwork, &nc.PodSpecHostNetwork),
@@ -171,6 +173,7 @@ type Features struct {
 	PodSpecAffinity                  Flag
 	PodSpecTopologySpreadConstraints Flag
 	PodSpecFieldRef                  Flag
+	PodSpecFileKeyRef                Flag
 	PodSpecHostAliases               Flag
 	PodSpecNodeSelector              Flag
 	PodSpecRuntimeClassName          Flag
