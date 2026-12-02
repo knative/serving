@@ -477,6 +477,15 @@ func TestRevisionSpecValidation(t *testing.T) {
 		want: apis.ErrOutOfBoundsValue(
 			-30, 0, config.DefaultMaxRevisionTimeoutSeconds,
 			"timeoutSeconds"),
+	}, {
+		name: "negative idle and response start timeouts",
+		rs: &RevisionSpec{
+			PodSpec:                     corev1.PodSpec{Containers: []corev1.Container{{Image: "helloworld"}}},
+			IdleTimeoutSeconds:          ptr.Int64(-1),
+			ResponseStartTimeoutSeconds: ptr.Int64(-2),
+		},
+		want: apis.ErrInvalidValue(-1, "idleTimeoutSeconds", "must be non-negative").
+			Also(apis.ErrInvalidValue(-2, "responseStartTimeoutSeconds", "must be non-negative")),
 	}}
 
 	for _, test := range tests {
