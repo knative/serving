@@ -17,21 +17,21 @@ limitations under the License.
 package handler
 
 import (
-	"bufio"
 	"context"
+	"errors"
 	"io"
-	"net"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
 	"go.uber.org/zap"
 	"k8s.io/utils/clock"
-	"knative.dev/pkg/websocket"
 )
 
-// TimeoutFunc returns the timeout duration to be used by the timeout handler.
-type TimeoutFunc func(req *http.Request) (time.Duration, time.Duration, time.Duration)
+// TimeoutFunc returns total, response-start and idle timeout durations.
+// Zero disables the corresponding timeout.
+type TimeoutFunc func(*http.Request) (time.Duration, time.Duration, time.Duration)
 
 type timeoutHandler struct {
 	handler     http.Handler
@@ -39,295 +39,162 @@ type timeoutHandler struct {
 	body        string
 	clock       clock.Clock
 	logger      *zap.SugaredLogger
+
+	// Only coordination resources are pooled, never writers or contexts.
+	// Each pool belongs to one handler and one clock.
+	watchdogs sync.Pool
 }
 
-// NewTimeoutHandler returns a Handler that runs `h` with the
-// given timeout in which the first byte of the response must be written,
-// and with the given idle timeout
+type requestTimeoutError string
+
+func (e requestTimeoutError) Error() string        { return string(e) + " timeout" }
+func (e requestTimeoutError) Is(target error) bool { return target == context.DeadlineExceeded }
+
+// IsRequestTimeout distinguishes our timeout from cancellation by another owner.
+func IsRequestTimeout(ctx context.Context) bool {
+	var timeout requestTimeoutError
+	return errors.As(context.Cause(ctx), &timeout)
+}
+
+// NewTimeoutHandler applies streaming request timeouts. The inner handler runs
+// synchronously and must honor cancellation, including in custom transports.
+// Before response commitment a timeout produces 504. Started HTTP responses
+// finish with the timeout message; committed gRPC streams are aborted rather
+// than corrupted with text. WebSocket traffic in either direction resets idle.
 //
-// The new Handler calls h.ServeHTTP to handle each request, but if a
-// call runs for longer than its time limit, the handler responds with
-// a 504 Gateway Timeout error and the given message in its body.
-// (If msg is empty, a suitable default message will be sent.)
-// After such a timeout, writes by h to its ResponseWriter will return
-// ErrHandlerTimeout.
-//
-// A panic from the underlying handler is propagated as-is to be able to
-// make use of custom panic behavior by HTTP handlers. See
-// https://golang.org/pkg/net/http/#Handler.
-//
-// The implementation is largely inspired by http.TimeoutHandler.
-func NewTimeoutHandler(h http.Handler, msg string, timeoutFunc TimeoutFunc, logger *zap.SugaredLogger) http.Handler {
+// The watchdog cancels work and interrupts I/O but never writes the response.
+// Normal requests leave inherited deadlines untouched. On timeout, deadline
+// support is required to interrupt blocked I/O. A bounded error-write grace
+// preserves existing deadlines before expiring writes immediately if necessary.
+func NewTimeoutHandler(h http.Handler, msg string, tf TimeoutFunc, logger *zap.SugaredLogger) http.Handler {
 	return &timeoutHandler{
 		handler:     h,
 		body:        msg,
-		timeoutFunc: timeoutFunc,
+		timeoutFunc: tf,
 		clock:       clock.RealClock{},
 		logger:      logger,
 	}
 }
 
+// WriteTimeoutResponse lets a proxy emit 504 before its metrics recorder unwinds.
+// Middleware must support Unwrap. Committed and hijacked responses are left alone.
+func WriteTimeoutResponse(w http.ResponseWriter, r *http.Request, msg string) bool {
+	if !IsRequestTimeout(r.Context()) {
+		return false
+	}
+	for current := w; current != nil; {
+		if writer, ok := current.(*timeoutWriter); ok {
+			if !writer.reserveTimeoutResponse() {
+				return false
+			}
+			closeHTTP1Connection(w, r)
+			http.Error(w, msg, http.StatusGatewayTimeout)
+			return true
+		}
+		unwrapper, ok := current.(interface{ Unwrap() http.ResponseWriter })
+		if !ok {
+			return false
+		}
+		current = unwrapper.Unwrap()
+	}
+	return false
+}
+
 func (h *timeoutHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	ctx, cancel := context.WithCancel(r.Context())
-	defer cancel()
+	ctx, cancel := context.WithCancelCause(r.Context())
+	defer cancel(nil)
 
-	revTimeout, revResponseStartTimeout, revIdleTimeout := h.timeoutFunc(r)
+	total, start, idle := h.timeoutFunc(r)
+	settings := timeoutSettings{startedAt: h.clock.Now(), total: total, start: start, idle: idle}
+	watchdog := h.acquireWatchdog()
+	writer := &timeoutWriter{
+		w:             w,
+		ctx:           ctx,
+		clock:         h.clock,
+		lastWriteTime: settings.startedAt,
+		wake:          watchdog.wake,
+		abortStream:   isGRPCRequest(r),
+	}
+	go h.watchRequest(writer, watchdog, cancel, settings)
+	defer h.releaseWatchdog(writer, watchdog)
 
-	timeout := getTimer(h.clock, revTimeout)
-	var timeoutDrained bool
+	h.serveInner(writer, r.WithContext(ctx))
+	h.completeResponse(writer, watchdog, r)
+}
+
+func (h *timeoutHandler) serveInner(writer *timeoutWriter, r *http.Request) {
 	defer func() {
-		putTimer(timeout, timeoutDrained)
-	}()
-
-	var idleTimeout clock.Timer
-	var idleTimeoutDrained bool
-	if revIdleTimeout > 0 {
-		idleTimeout = getTimer(h.clock, revIdleTimeout)
-		defer func() {
-			putTimer(idleTimeout, idleTimeoutDrained)
-		}()
-	}
-	var idleTimeoutCh <-chan time.Time
-	if idleTimeout != nil {
-		idleTimeoutCh = idleTimeout.C()
-	}
-
-	// done is closed when h.handler.ServeHTTP completes and contains
-	// the panic from h.handler.ServeHTTP if h.handler.ServeHTTP panics.
-	done := make(chan interface{})
-	tw := &timeoutWriter{w: w, clock: h.clock}
-
-	var responseStartTimeout clock.Timer
-	var responseStartTimeoutDrained bool
-	if revResponseStartTimeout > 0 {
-		responseStartTimeout = getTimer(h.clock, revResponseStartTimeout)
-		defer func() {
-			putTimer(responseStartTimeout, responseStartTimeoutDrained)
-		}()
-	}
-	var responseStartTimeoutCh <-chan time.Time
-	if responseStartTimeout != nil {
-		responseStartTimeoutCh = responseStartTimeout.C()
-	}
-
-	go func() {
-		defer func() {
-			defer close(done)
-			if p := recover(); p != nil {
-				done <- p
-			}
-		}()
-
-		h.handler.ServeHTTP(tw, r.WithContext(ctx))
-	}()
-
-	for {
-		select {
-		case p, ok := <-done:
-			if ok {
-				panic(p)
-			}
-			return
-		case <-timeout.C():
-			timeoutDrained = true
-			if tw.tryTimeoutAndWriteError(h.body) {
-				h.logger.Warnf("Request timeout: %v", revTimeout)
-				return
-			}
-		case now := <-idleTimeoutCh:
-			timedOut, timeToNextTimeout := tw.tryIdleTimeoutAndWriteError(now, revIdleTimeout, h.body)
-			if timedOut {
-				idleTimeoutDrained = true
-				h.logger.Warnf("Idle timeout: %v", revIdleTimeout)
-				return
-			}
-			idleTimeout.Reset(timeToNextTimeout)
-		case <-responseStartTimeoutCh:
-			// If the response has already started, we need to continue
-			// processing other timeouts and wait for the handler to complete.
-			responseStartTimeoutDrained = true
-			timedOut := tw.tryResponseStartTimeoutAndWriteError(h.body)
-			if timedOut {
-				h.logger.Warnf("Response start timeout: %v", revResponseStartTimeout)
-				return
+		if recovered := recover(); recovered != nil {
+			// An aborted upstream operation after our pre-commit timeout must
+			// not prevent the response owner from emitting 504. Other panics
+			// propagate as they do in net/http.
+			panicErr, isError := recovered.(error)
+			if !isError || !errors.Is(panicErr, http.ErrAbortHandler) || !writer.canCompleteAfterTimeout() {
+				panic(recovered)
 			}
 		}
+	}()
+	h.handler.ServeHTTP(writer, r)
+}
+
+func (h *timeoutHandler) completeResponse(writer *timeoutWriter, watchdog *timeoutWatchdog, r *http.Request) {
+	state := writer.finishHandler(watchdog)
+	if !state.timedOut || state.hijacked {
+		return
 	}
-}
-
-// timeoutWriter coordinates response writes, hijacking, and timeout handling.
-// The mutex guards response activity, timeout state, and operations on the
-// underlying ResponseWriter, including the transition to hijacking.
-type timeoutWriter struct {
-	w     http.ResponseWriter
-	clock clock.PassiveClock
-
-	mu            sync.Mutex
-	hijacked      bool
-	timedOut      bool
-	lastWriteTime time.Time
-}
-
-var (
-	_ http.Flusher        = (*timeoutWriter)(nil)
-	_ http.ResponseWriter = (*timeoutWriter)(nil)
-)
-
-// Unwrap returns the underlying writer
-func (tw *timeoutWriter) Unwrap() http.ResponseWriter {
-	return tw.w
-}
-
-func (tw *timeoutWriter) Flush() {
-	// The inner handler of timeoutHandler can call Flush at any time including after
-	// timeoutHandler.ServeHTTP has returned. Forwarding this call to the inner
-	// http.ResponseWriter would lead to a panic in HTTP2. See http2/server.go line 2556.
-	tw.mu.Lock()
-	defer tw.mu.Unlock()
-	if tw.timedOut {
+	if state.responded {
+		flushTimeoutResponse(writer.w)
+		return
+	}
+	if state.deadlineErr != nil {
+		h.logger.Errorw("Unable to interrupt timed-out I/O", "error", state.deadlineErr)
+	}
+	if state.started {
+		if state.abortStream {
+			panic(http.ErrAbortHandler)
+		}
+		// Preserve HTTP conformance: once headers have been sent, return a
+		// normally terminated response rather than a transport reset. The
+		// synchronous owner appends the legacy timeout message after the
+		// inner handler has stopped accessing the response writer.
+		// #nosec G705 -- h.body is trusted handler configuration, not request input.
+		_, _ = io.WriteString(writer.w, h.body)
+		flushTimeoutResponse(writer.w)
 		return
 	}
 
-	tw.w.(http.Flusher).Flush()
+	closeHTTP1Connection(writer.w, r)
+	// A proxy may have copied upstream headers before timeout prevented its
+	// WriteHeader. Do not send plain-text errors as application/grpc, or retain
+	// the upstream Content-Length on a different body.
+	headers := writer.w.Header()
+	headers.Del("Content-Length")
+	headers.Set("Content-Type", "text/plain; charset=utf-8")
+	headers.Set("X-Content-Type-Options", "nosniff")
+	writer.w.WriteHeader(http.StatusGatewayTimeout)
+	// #nosec G705 -- h.body is trusted handler configuration, not request input.
+	_, _ = io.WriteString(writer.w, h.body)
+	// Keep the watchdog alive through flush so the error write is bounded.
+	flushTimeoutResponse(writer.w)
 }
 
-// Hijack calls Hijack() on the wrapped http.ResponseWriter if it implements
-// http.Hijacker interface, which is required for net/http/httputil/reverseproxy
-// to handle connection upgrade/switching protocol.  Otherwise returns an error.
-func (tw *timeoutWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
-	tw.mu.Lock()
-	defer tw.mu.Unlock()
-	if tw.timedOut {
-		return nil, nil, http.ErrHandlerTimeout
+func isGRPCRequest(r *http.Request) bool {
+	mediaType, _, _ := strings.Cut(r.Header.Get("Content-Type"), ";")
+	mediaType = strings.TrimSpace(mediaType)
+	const prefix = "application/grpc"
+	return len(mediaType) >= len(prefix) && strings.EqualFold(mediaType[:len(prefix)], prefix) &&
+		(len(mediaType) == len(prefix) || mediaType[len(prefix)] == '+' || mediaType[len(prefix)] == '-')
+}
+
+func closeHTTP1Connection(w http.ResponseWriter, r *http.Request) {
+	if r.ProtoMajor == 1 {
+		w.Header().Set("Connection", "close")
 	}
+}
 
-	conn, rw, err := websocket.HijackIfPossible(tw.w)
-	if err != nil {
-		return nil, nil, err
+func flushTimeoutResponse(w http.ResponseWriter) {
+	err := http.NewResponseController(w).Flush()
+	if err != nil && !errors.Is(err, http.ErrNotSupported) {
+		panic(http.ErrAbortHandler)
 	}
-	tw.hijacked = true
-
-	// Both the upgrade response and subsequent protocol traffic bypass the
-	// ResponseWriter. Track both write paths so the handshake satisfies the
-	// response-start timeout and later writes reset the idle timeout.
-	wrapped := &hijackedConn{Conn: conn, tw: tw}
-	rw.Writer.Reset(wrapped)
-	return wrapped, rw, nil
-}
-
-// hijackedConn records outbound write attempts after a connection is hijacked.
-// The timeoutWriter lock is not held during network I/O, so a blocked write
-// cannot prevent the timeout handler from cancelling the request.
-type hijackedConn struct {
-	net.Conn
-	tw *timeoutWriter
-}
-
-func (c *hijackedConn) Write(p []byte) (int, error) {
-	c.tw.mu.Lock()
-	c.tw.lastWriteTime = c.tw.clock.Now()
-	c.tw.mu.Unlock()
-	return c.Conn.Write(p)
-}
-
-func (tw *timeoutWriter) Header() http.Header { return tw.w.Header() }
-
-func (tw *timeoutWriter) Write(p []byte) (int, error) {
-	tw.mu.Lock()
-	defer tw.mu.Unlock()
-	if tw.timedOut {
-		return 0, http.ErrHandlerTimeout
-	}
-
-	tw.lastWriteTime = tw.clock.Now()
-	return tw.w.Write(p)
-}
-
-func (tw *timeoutWriter) WriteHeader(code int) {
-	tw.mu.Lock()
-	defer tw.mu.Unlock()
-	if tw.timedOut {
-		return
-	}
-	tw.lastWriteTime = tw.clock.Now()
-	tw.w.WriteHeader(code)
-}
-
-// tryTimeoutAndWriteError applies the overall timeout unless already timed out.
-// It writes an HTTP error unless the connection is hijacked, and returns whether
-// the timeout was applied. Subsequent ResponseWriter writes return
-// http.ErrHandlerTimeout.
-func (tw *timeoutWriter) tryTimeoutAndWriteError(msg string) bool {
-	tw.mu.Lock()
-	defer tw.mu.Unlock()
-
-	if !tw.timedOut {
-		tw.timeoutAndWriteError(msg)
-		return true
-	}
-
-	return false
-}
-
-// tryResponseStartTimeoutAndWriteError applies the response-start timeout if no
-// response activity has been recorded. It returns whether the timeout was applied
-// and writes an HTTP error unless the connection is hijacked.
-func (tw *timeoutWriter) tryResponseStartTimeoutAndWriteError(msg string) bool {
-	tw.mu.Lock()
-	defer tw.mu.Unlock()
-
-	if tw.lastWriteTime.IsZero() {
-		tw.timeoutAndWriteError(msg)
-		return true
-	}
-
-	return false
-}
-
-// tryIdleTimeoutAndWriteError applies the idle timeout if no response activity
-// has occurred within idleTimeout. It returns whether the timeout was applied and
-// the time remaining otherwise. It writes an HTTP error unless hijacked.
-func (tw *timeoutWriter) tryIdleTimeoutAndWriteError(curTime time.Time, idleTimeout time.Duration, msg string) (timedOut bool, timeToNextTimeout time.Duration) {
-	tw.mu.Lock()
-	defer tw.mu.Unlock()
-
-	timeSinceLastWrite := curTime.Sub(tw.lastWriteTime)
-	if timeSinceLastWrite >= idleTimeout {
-		tw.timeoutAndWriteError(msg)
-		return true, 0
-	}
-
-	return false, idleTimeout - timeSinceLastWrite
-}
-
-func (tw *timeoutWriter) timeoutAndWriteError(msg string) {
-	// HTTP responses cannot be written after hijacking. ServeHTTP cancels the
-	// request context instead, causing ReverseProxy to close the connection.
-	if !tw.hijacked {
-		tw.w.WriteHeader(http.StatusGatewayTimeout)
-		io.WriteString(tw.w, msg)
-	}
-
-	tw.timedOut = true
-}
-
-var timerPool sync.Pool
-
-func getTimer(c clock.Clock, timeout time.Duration) clock.Timer {
-	if v := timerPool.Get(); v != nil {
-		t := v.(clock.Timer)
-		t.Reset(timeout)
-		return t
-	}
-	return c.NewTimer(timeout)
-}
-
-func putTimer(t clock.Timer, alreadyDrained bool) {
-	if !t.Stop() && !alreadyDrained {
-		// Stop told us that we didn't *actually* stop the timer, so it expired. We've
-		// also not drained the channel yet, so the expiration raced the inner handler
-		// finishing, so we know we *have* to drain here.
-		<-t.C()
-	}
-	timerPool.Put(t)
 }

@@ -49,6 +49,7 @@ import (
 	"knative.dev/pkg/observability/runtime"
 	"knative.dev/pkg/signals"
 	pkghttp "knative.dev/serving/pkg/http"
+	timeouthandler "knative.dev/serving/pkg/http/handler"
 	"knative.dev/serving/pkg/logging"
 	"knative.dev/serving/pkg/networking"
 	"knative.dev/serving/pkg/observability"
@@ -388,7 +389,15 @@ func buildProxyHandler(logger *zap.SugaredLogger, env config, transport http.Rou
 	target := net.JoinHostPort("127.0.0.1", env.UserPort)
 	httpProxy := pkghttp.NewHeaderPruningReverseProxy(target, pkghttp.NoHostOverride, activator.RevisionHeaders, false /* use HTTP */)
 	httpProxy.Transport = transport
-	httpProxy.ErrorHandler = pkghandler.Error(logger)
+	defaultErrorHandler := pkghandler.Error(logger)
+	httpProxy.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) {
+		if timeouthandler.IsRequestTimeout(r.Context()) {
+			// Emit before the existing inner app-metrics recorder unwinds.
+			timeouthandler.WriteTimeoutResponse(w, r, "request timeout")
+			return
+		}
+		defaultErrorHandler(w, r, err)
+	}
 	httpProxy.BufferPool = netproxy.NewBufferPool()
 	httpProxy.FlushInterval = netproxy.FlushInterval
 

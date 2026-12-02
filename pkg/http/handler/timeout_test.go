@@ -21,6 +21,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"sync"
 	"testing"
 	"time"
@@ -192,18 +193,25 @@ type timeoutHandlerTestScenario struct {
 	wantPanic            bool
 }
 
-// This has to be global as the timer cache would otherwise return timers from another clock.
-var fakeClock = clocktest.NewFakeClock(time.Time{})
-
-// clearTimerPool drains the global timer pool to ensure tests start with a clean state.
-// This is necessary because the timer pool caches timers, and when using a fake clock,
-// timers from previous tests can be in unexpected states.
-func clearTimerPool() {
-	// Drain all timers from the pool
+// waitForTestTimeout preserves these scenarios' intent: late writes/panics
+// happen after cancellation. A synchronous handler cannot wait on a mutex that
+// is held by its caller until ServeHTTP returns. Step(0) delivers fake timers
+// reset concurrently with the initial clock advance without advancing time.
+func waitForTestTimeout(c *clocktest.FakeClock, r *http.Request, w http.ResponseWriter) {
+	writer := w.(*timeoutWriter)
 	for {
-		if v := timerPool.Get(); v == nil {
-			break
+		select {
+		case <-r.Context().Done():
+			return
+		default:
 		}
+		c.Step(0)
+		// Re-evaluate a manual clock jump that raced a relative timer Reset.
+		// This does not report response activity or advance fake time.
+		writer.mu.Lock()
+		writer.notify()
+		writer.mu.Unlock()
+		runtime.Gosched()
 	}
 }
 
@@ -212,8 +220,7 @@ func testTimeoutScenario(t *testing.T, scenarios []timeoutHandlerTestScenario) {
 		t.Run(scenario.name, func(t *testing.T) {
 			req := httptest.NewRequest(http.MethodGet, "/", nil)
 
-			// Clear the timer pool to ensure we start with a clean state
-			clearTimerPool()
+			fakeClock := clocktest.NewFakeClock(time.Time{})
 
 			var reqMux sync.Mutex
 			writeErrors := make(chan error, 1)
@@ -235,9 +242,7 @@ func testTimeoutScenario(t *testing.T, scenarios []timeoutHandlerTestScenario) {
 				}
 			}()
 
-			reqMux.Lock() // Will cause an inner 'Lock' to block. ServeHTTP will exit early if the call times out.
 			handler.ServeHTTP(rr, req)
-			reqMux.Unlock() // Allows the inner 'Lock' to go through to complete potential writes.
 
 			if status := rr.Code; status != scenario.wantStatus {
 				t.Errorf("Handler returned wrong status code: got %v want %v", status, scenario.wantStatus)
@@ -281,8 +286,7 @@ func TestTimeToResponseStartTimeoutHandler(t *testing.T) {
 		handler: func(c *clocktest.FakeClock, mux *sync.Mutex, writeErrors chan error) http.Handler {
 			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				c.Step(immediateTimeout)
-				mux.Lock()
-				defer mux.Unlock()
+				waitForTestTimeout(c, r, w)
 				_, werr := w.Write([]byte("hi"))
 				writeErrors <- werr
 			})
@@ -310,8 +314,7 @@ func TestTimeToResponseStartTimeoutHandler(t *testing.T) {
 		handler: func(c *clocktest.FakeClock, mux *sync.Mutex, _ chan error) http.Handler {
 			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				c.Step(immediateTimeout)
-				mux.Lock()
-				defer mux.Unlock()
+				waitForTestTimeout(c, r, w)
 				panic(http.ErrAbortHandler)
 			})
 		},
@@ -338,12 +341,14 @@ func TestResponseStartTimeoutAfterResponseStarted(t *testing.T) {
 
 	// Use a channel to control timing precisely
 	startWriting := make(chan struct{})
+	responseStarted := make(chan struct{})
 	finishWriting := make(chan struct{})
 
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Wait for signal to start writing
 		<-startWriting
 		w.Write([]byte("response started"))
+		close(responseStarted)
 
 		// Wait for signal to finish
 		<-finishWriting
@@ -367,8 +372,9 @@ func TestResponseStartTimeoutAfterResponseStarted(t *testing.T) {
 	// Let handler start writing immediately
 	close(startWriting)
 
-	// Wait a bit to ensure the response has started and the timer is running
-	time.Sleep(10 * time.Millisecond)
+	// The intent is successful completion after the response-start deadline,
+	// not dependence on the old timer pool. Observe commitment explicitly.
+	<-responseStarted
 
 	// Now wait for the responseStartTimeout to fire (50ms total)
 	time.Sleep(50 * time.Millisecond)
@@ -427,8 +433,7 @@ func TestIdleTimeoutHandler(t *testing.T) {
 		handler: func(c *clocktest.FakeClock, mux *sync.Mutex, writeErrors chan error) http.Handler {
 			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				c.Step(immediateIdleTimeout)
-				mux.Lock()
-				defer mux.Unlock()
+				waitForTestTimeout(c, r, w)
 				_, werr := w.Write([]byte("hi"))
 				writeErrors <- werr
 			})
@@ -458,8 +463,7 @@ func TestIdleTimeoutHandler(t *testing.T) {
 		handler: func(c *clocktest.FakeClock, mux *sync.Mutex, _ chan error) http.Handler {
 			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				c.Step(immediateIdleTimeout)
-				mux.Lock()
-				defer mux.Unlock()
+				waitForTestTimeout(c, r, w)
 				panic(http.ErrAbortHandler)
 			})
 		},
@@ -496,8 +500,7 @@ func TestIdleTimeoutHandler(t *testing.T) {
 			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Write([]byte("foo"))
 				c.Step(shortIdleTimeout + 1*time.Millisecond)
-				mux.Lock()
-				defer mux.Unlock()
+				waitForTestTimeout(c, r, w)
 				panic(http.ErrAbortHandler)
 			})
 		},
@@ -557,8 +560,7 @@ func TestTimeoutHandler(t *testing.T) {
 		handler: func(c *clocktest.FakeClock, mux *sync.Mutex, _ chan error) http.Handler {
 			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				c.Step(longTimeout)
-				mux.Lock()
-				defer mux.Unlock()
+				waitForTestTimeout(c, r, w)
 				w.Write([]byte("hi"))
 			})
 		},
@@ -584,8 +586,7 @@ func TestTimeoutHandler(t *testing.T) {
 		handler: func(c *clocktest.FakeClock, mux *sync.Mutex, _ chan error) http.Handler {
 			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				c.Step(immediateTimeout)
-				mux.Lock()
-				defer mux.Unlock()
+				waitForTestTimeout(c, r, w)
 				panic(http.ErrAbortHandler)
 			})
 		},
