@@ -59,6 +59,13 @@ func withPodSpecFieldRefEnabled() configOption {
 	}
 }
 
+func withPodSpecFileKeyRefEnabled() configOption {
+	return func(cfg *config.Config) *config.Config {
+		cfg.Features.PodSpecFileKeyRef = config.Enabled
+		return cfg
+	}
+}
+
 func withPodSpecAffinityEnabled() configOption {
 	return func(cfg *config.Config) *config.Config {
 		cfg.Features.PodSpecAffinity = config.Enabled
@@ -1687,6 +1694,44 @@ func TestPodSpecFieldRefValidation(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestPodSpecFileKeyRefValidation(t *testing.T) {
+	ps := corev1.PodSpec{
+		Containers: []corev1.Container{{
+			Image: "busybox",
+			Env: []corev1.EnvVar{{
+				Name: "DB_ADDRESS",
+				ValueFrom: &corev1.EnvVarSource{
+					FileKeyRef: &corev1.FileKeySelector{
+						VolumeName: "config",
+						Path:       "config.env",
+						Key:        "DB_ADDRESS",
+					},
+				},
+			}},
+		}},
+	}
+
+	t.Run("flag disabled", func(t *testing.T) {
+		got := ValidatePodSpec(context.Background(), ps).Filter(apis.ErrorLevel)
+		want := &apis.FieldError{
+			Message: "must not set the field(s)",
+			Paths:   []string{"containers[0].env[0].valueFrom.fileKeyRef"},
+		}
+		if diff := cmp.Diff(want.Error(), got.Error()); diff != "" {
+			t.Errorf("ValidatePodSpec (-want, +got):\n%s", diff)
+		}
+	})
+
+	t.Run("flag enabled", func(t *testing.T) {
+		ctx := context.Background()
+		cfg := withPodSpecFileKeyRefEnabled()(config.FromContextOrDefaults(ctx))
+		ctx = config.ToContext(ctx, cfg)
+		if got := ValidatePodSpec(ctx, ps).Filter(apis.ErrorLevel); got != nil {
+			t.Errorf("ValidatePodSpec() = %v, want nil", got)
+		}
+	})
 }
 
 func TestUserContainerValidation(t *testing.T) {

@@ -180,7 +180,11 @@ func revSpecOverrides(prefixPath string) []entry {
 		}, {
 			name: "resourceFieldRef",
 			flag: config.FeaturePodSpecFieldRef,
-		}},
+		}, {
+			name: "fileKeyRef",
+			flag: config.FeaturePodSpecFileKeyRef,
+		},
+		},
 	}, {
 		path: "containers.env.valueFrom.configMapKeyRef",
 		allowedFields: sets.New(

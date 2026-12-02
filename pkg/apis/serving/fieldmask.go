@@ -522,7 +522,7 @@ func EnvVarMask(in *corev1.EnvVar) *corev1.EnvVar {
 // EnvVarSourceMask performs a _shallow_ copy of the Kubernetes EnvVarSource object to a new
 // Kubernetes EnvVarSource object bringing over only the fields allowed in the Knative API. This
 // does not validate the contents or the bounds of the provided fields.
-func EnvVarSourceMask(in *corev1.EnvVarSource, fieldRef bool) *corev1.EnvVarSource {
+func EnvVarSourceMask(in *corev1.EnvVarSource, fieldRef, fileKeyRef bool) *corev1.EnvVarSource {
 	if in == nil {
 		return nil
 	}
@@ -536,6 +536,9 @@ func EnvVarSourceMask(in *corev1.EnvVarSource, fieldRef bool) *corev1.EnvVarSour
 	if fieldRef {
 		out.FieldRef = in.FieldRef
 		out.ResourceFieldRef = in.ResourceFieldRef
+	}
+	if fileKeyRef {
+		out.FileKeyRef = in.FileKeyRef
 	}
 
 	return out
