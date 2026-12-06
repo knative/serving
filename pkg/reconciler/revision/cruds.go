@@ -29,6 +29,7 @@ import (
 	"knative.dev/pkg/kmap"
 	"knative.dev/pkg/kmp"
 	"knative.dev/pkg/logging"
+	"knative.dev/serving/pkg/apis/autoscaling"
 	autoscalingv1alpha1 "knative.dev/serving/pkg/apis/autoscaling/v1alpha1"
 	"knative.dev/serving/pkg/apis/serving"
 	v1 "knative.dev/serving/pkg/apis/serving/v1"
@@ -134,6 +135,11 @@ func (c *Reconciler) createPA(
 	}
 	if _, ok := pa.Annotations[podautoscaler.ClassAnnotationKey]; !ok && cfg.Autoscaler.PodAutoscalerClass != "" {
 		pa.Annotations[podautoscaler.ClassAnnotationKey] = cfg.Autoscaler.PodAutoscalerClass
+	}
+	if _, ok := pa.Annotations[autoscaling.MetricAnnotationKey]; !ok &&
+		cfg.Autoscaler.PodAutoscalerMetric != "" &&
+		pa.Class() == cfg.Autoscaler.PodAutoscalerClass {
+		pa.Annotations[autoscaling.MetricAnnotationKey] = cfg.Autoscaler.PodAutoscalerMetric
 	}
 
 	return c.client.AutoscalingV1alpha1().PodAutoscalers(pa.Namespace).Create(ctx, pa, metav1.CreateOptions{})
