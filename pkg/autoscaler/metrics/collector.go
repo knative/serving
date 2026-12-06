@@ -57,6 +57,10 @@ var emptyStat = Stat{}
 type StatMessage struct {
 	Key  types.NamespacedName
 	Stat Stat
+
+	// ReceivedAt is the process-local receipt time when this autoscaler sets
+	// Stat.Timestamp. Wire messages carry only Stat.Timestamp.
+	ReceivedAt time.Time
 }
 
 // Collector starts and stops metric collection for a given entity.
