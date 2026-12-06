@@ -41,6 +41,7 @@ import (
 	"knative.dev/pkg/network"
 	pkghandler "knative.dev/pkg/network/handlers"
 	"knative.dev/serving/pkg/activator"
+	activatorconfig "knative.dev/serving/pkg/activator/config"
 	apiconfig "knative.dev/serving/pkg/apis/config"
 	pkghttp "knative.dev/serving/pkg/http"
 	"knative.dev/serving/pkg/networking"
@@ -51,6 +52,10 @@ import (
 // Throttler is the interface that Handler calls to Try to proxy the user request.
 type Throttler interface {
 	Try(ctx context.Context, revID types.NamespacedName, fn func(string, bool) error) error
+}
+
+type configAwareThrottler interface {
+	TryWithConfig(ctx context.Context, revID types.NamespacedName, fn func(dest string, isClusterIP, usePassthroughLb bool) error) error
 }
 
 // activationHandler will wait for an active endpoint for a revision
@@ -117,7 +122,7 @@ func (a *activationHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	metrics := a.metrics.NewForRequest(revID)
 	metrics.OnRequestQueued()
 
-	if err := a.throttler.Try(tryContext, revID, func(dest string, isClusterIP bool) error {
+	tryFn := func(dest string, isClusterIP, usePassthroughLb bool) error {
 		// Request got capacity - decrement queued, increment active
 		metrics.OnRequestDequeued()
 		metrics.OnRequestProcessing()
@@ -126,11 +131,25 @@ func (a *activationHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		trySpan.End()
 
 		proxyCtx, proxySpan := a.tracer.Start(r.Context(), "activator_proxy")
-		a.proxyRequest(revID, w, r.WithContext(proxyCtx), dest, a.usePassthroughLb, isClusterIP)
+		a.proxyRequest(revID, w, r.WithContext(proxyCtx), dest, usePassthroughLb, isClusterIP)
 		proxySpan.End()
 
 		return nil
-	}); err != nil {
+	}
+
+	var err error
+	if cat, ok := a.throttler.(configAwareThrottler); ok {
+		err = cat.TryWithConfig(tryContext, revID, tryFn)
+	} else {
+		err = a.throttler.Try(tryContext, revID, func(dest string, isClusterIP bool) error {
+			usePassthroughLb := a.usePassthroughLb
+			if cfg := activatorconfig.FromContext(r.Context()); cfg != nil && cfg.Network != nil {
+				usePassthroughLb = cfg.Network.EnableMeshPodAddressability
+			}
+			return tryFn(dest, isClusterIP, usePassthroughLb)
+		})
+	}
+	if err != nil {
 		// Request failed to get capacity - decrement queued count
 		metrics.OnRequestDequeued()
 

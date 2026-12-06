@@ -208,7 +208,13 @@ func main() {
 
 	// Set up our config store
 	configMapWatcher := configmapinformer.NewInformedWatcher(kubeClient, system.Namespace())
-	configStore := activatorconfig.NewStore(logger)
+	configStore := activatorconfig.NewStore(logger, func(name string, value interface{}) {
+		if name == netcfg.ConfigMapName {
+			if cfg, ok := value.(*netcfg.Config); ok {
+				throttler.UpdateNetworkConfig(cfg.EnableMeshPodAddressability, cfg.MeshCompatibilityMode)
+			}
+		}
+	})
 	configStore.WatchConfigs(configMapWatcher)
 
 	statCh := make(chan []asmetrics.StatMessage)

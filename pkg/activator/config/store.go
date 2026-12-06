@@ -33,7 +33,11 @@ type Config struct {
 
 // FromContext obtains a Config injected into the passed context.
 func FromContext(ctx context.Context) *Config {
-	return ctx.Value(cfgKey{}).(*Config)
+	x, ok := ctx.Value(cfgKey{}).(*Config)
+	if ok {
+		return x
+	}
+	return nil
 }
 
 // Store loads/unloads our untyped configuration.
