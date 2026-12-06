@@ -18,6 +18,7 @@ package config
 
 import (
 	"fmt"
+	"math"
 	"time"
 
 	cm "knative.dev/pkg/configmap"
@@ -70,9 +71,11 @@ func defaultConfig() *autoscalerconfig.Config {
 // NewConfigFromMap creates a Config from the supplied map
 func NewConfigFromMap(data map[string]string) (*autoscalerconfig.Config, error) {
 	lc := defaultConfig()
+	targetUtilizationPct := lc.TargetUtilization * 100
 
 	if err := cm.Parse(data,
 		cm.AsString("pod-autoscaler-class", &lc.PodAutoscalerClass),
+		cm.AsString("pod-autoscaler-metric", &lc.PodAutoscalerMetric),
 
 		cm.AsBool("enable-scale-to-zero", &lc.EnableScaleToZero),
 		cm.AsBool("allow-zero-initial-scale", &lc.AllowZeroInitialScale),
@@ -80,6 +83,7 @@ func NewConfigFromMap(data map[string]string) (*autoscalerconfig.Config, error) 
 		cm.AsFloat64("max-scale-up-rate", &lc.MaxScaleUpRate),
 		cm.AsFloat64("max-scale-down-rate", &lc.MaxScaleDownRate),
 		cm.AsFloat64("container-concurrency-target-percentage", &lc.ContainerConcurrencyTargetFraction),
+		cm.AsFloat64("target-utilization-percentage", &targetUtilizationPct),
 		cm.AsFloat64("container-concurrency-target-default", &lc.ContainerConcurrencyTargetDefault),
 		cm.AsFloat64("requests-per-second-target-default", &lc.RPSTargetDefault),
 		cm.AsFloat64("target-burst-capacity", &lc.TargetBurstCapacity),
@@ -107,6 +111,10 @@ func NewConfigFromMap(data map[string]string) (*autoscalerconfig.Config, error) 
 	if lc.ContainerConcurrencyTargetFraction > 1.0 {
 		lc.ContainerConcurrencyTargetFraction /= 100.0
 	}
+	if math.IsNaN(targetUtilizationPct) || targetUtilizationPct < 1 || targetUtilizationPct > 100 {
+		return nil, fmt.Errorf("target-utilization-percentage = %f is outside of valid range of [1, 100]", targetUtilizationPct)
+	}
+	lc.TargetUtilization = targetUtilizationPct / 100.0
 
 	return validate(lc)
 }
@@ -142,6 +150,15 @@ func validate(lc *autoscalerconfig.Config) (*autoscalerconfig.Config, error) {
 
 	if lc.RPSTargetDefault < autoscaling.TargetMin {
 		return nil, fmt.Errorf("requests-per-second-target-default must be at least %v, was: %v", autoscaling.TargetMin, lc.RPSTargetDefault)
+	}
+
+	if lc.PodAutoscalerMetric != "" && lc.PodAutoscalerClass == autoscaling.KPA {
+		switch lc.PodAutoscalerMetric {
+		case autoscaling.Concurrency, autoscaling.RPS:
+		default:
+			return nil, fmt.Errorf("pod-autoscaler-metric = %q is unsupported for %s, must be %q or %q",
+				lc.PodAutoscalerMetric, autoscaling.KPA, autoscaling.Concurrency, autoscaling.RPS)
+		}
 	}
 
 	if lc.ActivatorCapacity < 1 {

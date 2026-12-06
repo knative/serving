@@ -142,6 +142,66 @@ func TestPodAutoscalerDefaulting(t *testing.T) {
 				ContainerConcurrency: 0,
 			},
 		},
+	}, {
+		name: "default metric overridden via config map for matching class",
+		in:   &PodAutoscaler{},
+		wc: func(ctx context.Context) context.Context {
+			s := config.NewStore(logtesting.TestLogger(t))
+			s.OnConfigChanged(&corev1.ConfigMap{
+				ObjectMeta: metav1.ObjectMeta{Name: config.DefaultsConfigName},
+			})
+			s.OnConfigChanged(&corev1.ConfigMap{
+				ObjectMeta: metav1.ObjectMeta{Name: config.FeaturesConfigName},
+			})
+			s.OnConfigChanged(&corev1.ConfigMap{
+				ObjectMeta: metav1.ObjectMeta{Name: autoscalerconfig.ConfigName},
+				Data: map[string]string{
+					"pod-autoscaler-metric": autoscaling.RPS,
+				},
+			})
+			return s.ToContext(ctx)
+		},
+		want: &PodAutoscaler{
+			ObjectMeta: metav1.ObjectMeta{
+				Annotations: map[string]string{
+					autoscaling.ClassAnnotationKey:  autoscaling.KPA,
+					autoscaling.MetricAnnotationKey: autoscaling.RPS,
+				},
+			},
+		},
+	}, {
+		name: "per-revision hpa class falls back to cpu even when global kpa metric is rps",
+		in: &PodAutoscaler{
+			ObjectMeta: metav1.ObjectMeta{
+				Annotations: map[string]string{
+					autoscaling.ClassAnnotationKey: autoscaling.HPA,
+				},
+			},
+		},
+		wc: func(ctx context.Context) context.Context {
+			s := config.NewStore(logtesting.TestLogger(t))
+			s.OnConfigChanged(&corev1.ConfigMap{
+				ObjectMeta: metav1.ObjectMeta{Name: config.DefaultsConfigName},
+			})
+			s.OnConfigChanged(&corev1.ConfigMap{
+				ObjectMeta: metav1.ObjectMeta{Name: config.FeaturesConfigName},
+			})
+			s.OnConfigChanged(&corev1.ConfigMap{
+				ObjectMeta: metav1.ObjectMeta{Name: autoscalerconfig.ConfigName},
+				Data: map[string]string{
+					"pod-autoscaler-metric": autoscaling.RPS,
+				},
+			})
+			return s.ToContext(ctx)
+		},
+		want: &PodAutoscaler{
+			ObjectMeta: metav1.ObjectMeta{
+				Annotations: map[string]string{
+					autoscaling.ClassAnnotationKey:  autoscaling.HPA,
+					autoscaling.MetricAnnotationKey: autoscaling.CPU,
+				},
+			},
+		},
 	}}
 
 	for _, test := range tests {

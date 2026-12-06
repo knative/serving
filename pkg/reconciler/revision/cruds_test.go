@@ -17,9 +17,18 @@ limitations under the License.
 package revision
 
 import (
+	"context"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
+	appsv1 "k8s.io/api/apps/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"knative.dev/serving/pkg/apis/autoscaling"
+	apiconfig "knative.dev/serving/pkg/apis/config"
+	v1 "knative.dev/serving/pkg/apis/serving/v1"
+	"knative.dev/serving/pkg/autoscaler/config/autoscalerconfig"
+	servingfake "knative.dev/serving/pkg/client/clientset/versioned/fake"
+	"knative.dev/serving/pkg/reconciler/revision/config"
 )
 
 func TestMergeMetadata(t *testing.T) {
@@ -69,4 +78,48 @@ func TestMergeMetadata(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestCreatePADefaultsFromAutoscalerConfig(t *testing.T) {
+	ctx := config.ToContext(context.Background(), &config.Config{
+		Config: &apiconfig.Config{
+			Autoscaler: &autoscalerconfig.Config{
+				PodAutoscalerClass:  autoscaling.KPA,
+				PodAutoscalerMetric: autoscaling.RPS,
+			},
+		},
+	})
+	deploy := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "rev-deploy", Namespace: "default"}}
+
+	t.Run("applies configured metric for matching class", func(t *testing.T) {
+		r := &Reconciler{client: servingfake.NewSimpleClientset()}
+		rev := &v1.Revision{ObjectMeta: metav1.ObjectMeta{Name: "rev-kpa", Namespace: "default"}}
+		pa, err := r.createPA(ctx, rev, deploy)
+		if err != nil {
+			t.Fatalf("createPA() error = %v", err)
+		}
+		if got, want := pa.Annotations[autoscaling.MetricAnnotationKey], autoscaling.RPS; got != want {
+			t.Errorf("metric annotation = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("does not apply global kpa metric when revision overrides class to hpa", func(t *testing.T) {
+		r := &Reconciler{client: servingfake.NewSimpleClientset()}
+		rev := &v1.Revision{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "rev-hpa",
+				Namespace: "default",
+				Annotations: map[string]string{
+					autoscaling.ClassAnnotationKey: autoscaling.HPA,
+				},
+			},
+		}
+		pa, err := r.createPA(ctx, rev, deploy)
+		if err != nil {
+			t.Fatalf("createPA() error = %v", err)
+		}
+		if got := pa.Annotations[autoscaling.MetricAnnotationKey]; got != "" {
+			t.Errorf("metric annotation = %q, want empty so HPA SetDefaults applies cpu", got)
+		}
+	})
 }
