@@ -45,6 +45,7 @@ func TestMakeHPA(t *testing.T) {
 	cases := []struct {
 		name string
 		pa   *autoscalingv1alpha1.PodAutoscaler
+		cfg  *autoscalerconfig.Config
 		want *autoscalingv2.HorizontalPodAutoscaler
 	}{{
 		name: "defaults",
@@ -150,11 +151,87 @@ func TestMakeHPA(t *testing.T) {
 					},
 				},
 			})),
+	}, {
+		name: "with scale-down-delay annotation",
+		pa:   pa(WithAnnotationValue(autoscaling.ScaleDownDelayAnnotationKey, "5m")),
+		want: hpa(
+			withAnnotationValue(autoscaling.ScaleDownDelayAnnotationKey, "5m"),
+			withBehavior(&autoscalingv2.HorizontalPodAutoscalerBehavior{
+				ScaleDown: &autoscalingv2.HPAScalingRules{
+					StabilizationWindowSeconds: ptr.Int32(300),
+				},
+			}),
+		),
+	}, {
+		name: "with window and scale-down-delay annotations",
+		pa:   pa(WithWindowAnnotation("60s"), WithAnnotationValue(autoscaling.ScaleDownDelayAnnotationKey, "5m")),
+		want: hpa(
+			withAnnotationValue(autoscaling.WindowAnnotationKey, "60s"),
+			withAnnotationValue(autoscaling.ScaleDownDelayAnnotationKey, "5m"),
+			withBehavior(&autoscalingv2.HorizontalPodAutoscalerBehavior{
+				ScaleDown: &autoscalingv2.HPAScalingRules{
+					StabilizationWindowSeconds: ptr.Int32(300),
+				},
+				ScaleUp: &autoscalingv2.HPAScalingRules{
+					StabilizationWindowSeconds: ptr.Int32(60),
+				},
+			}),
+		),
+	}, {
+		name: "with global scale-down-delay in config",
+		pa:   pa(),
+		cfg: func() *autoscalerconfig.Config {
+			c := *config
+			c.ScaleDownDelay = 2 * time.Minute
+			return &c
+		}(),
+		want: hpa(
+			withBehavior(&autoscalingv2.HorizontalPodAutoscalerBehavior{
+				ScaleDown: &autoscalingv2.HPAScalingRules{
+					StabilizationWindowSeconds: ptr.Int32(120),
+				},
+			}),
+		),
+	}, {
+		name: "zero scale-down-delay annotation overrides global config",
+		pa:   pa(WithAnnotationValue(autoscaling.ScaleDownDelayAnnotationKey, "0s")),
+		cfg: func() *autoscalerconfig.Config {
+			c := *config
+			c.ScaleDownDelay = 2 * time.Minute
+			return &c
+		}(),
+		want: hpa(
+			withAnnotationValue(autoscaling.ScaleDownDelayAnnotationKey, "0s"),
+			withBehavior(&autoscalingv2.HorizontalPodAutoscalerBehavior{
+				ScaleDown: &autoscalingv2.HPAScalingRules{
+					StabilizationWindowSeconds: ptr.Int32(0),
+				},
+			}),
+		),
+	}, {
+		name: "clamps global scale-down-delay above HPA 3600s max",
+		pa:   pa(),
+		cfg: func() *autoscalerconfig.Config {
+			c := *config
+			c.ScaleDownDelay = 2 * time.Hour
+			return &c
+		}(),
+		want: hpa(
+			withBehavior(&autoscalingv2.HorizontalPodAutoscalerBehavior{
+				ScaleDown: &autoscalingv2.HPAScalingRules{
+					StabilizationWindowSeconds: ptr.Int32(3600),
+				},
+			}),
+		),
 	}}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := MakeHPA(tc.pa, config)
+			cfg := config
+			if tc.cfg != nil {
+				cfg = tc.cfg
+			}
+			got := MakeHPA(tc.pa, cfg)
 			if equal, err := kmp.SafeEqual(tc.want, got); err != nil {
 				t.Error("Got error comparing output, err =", err)
 			} else if !equal {
