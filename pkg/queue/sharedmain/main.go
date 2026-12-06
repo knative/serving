@@ -91,6 +91,7 @@ type config struct {
 	EnableHTTPFullDuplex       bool `split_words:"true"`                      // optional
 	EnableHTTP2AutoDetection   bool `envconfig:"ENABLE_HTTP2_AUTO_DETECTION"` // optional
 	EnableMultiContainerProbes bool `split_words:"true"`
+	EnableUserContainerPodIP   bool `split_words:"true"` // optional
 
 	// Logging configuration
 	ServingLoggingConfig string `split_words:"true" required:"true"`
@@ -232,7 +233,11 @@ func Main(opts ...Option) error {
 	// Setup probe to run for checking user-application healthiness.
 	probe := func() bool { return true }
 	if env.ServingReadinessProbe != "" {
-		probe = buildProbe(logger, env.ServingReadinessProbe, env.EnableHTTP2AutoDetection, env.EnableMultiContainerProbes).ProbeContainer
+		p := buildProbe(logger, env.ServingReadinessProbe, env.EnableHTTP2AutoDetection, env.EnableMultiContainerProbes)
+		if env.EnableUserContainerPodIP {
+			p.SetUserProbeDefaultHost(userContainerAddress(env))
+		}
+		probe = p.ProbeContainer
 	}
 
 	// Enable TLS when certificate is mounted.
@@ -384,8 +389,15 @@ func buildTransport(env config, tp trace.TracerProvider, mp metric.MeterProvider
 	)
 }
 
+func userContainerAddress(env config) string {
+	if env.EnableUserContainerPodIP && env.ServingPodIP != "" {
+		return env.ServingPodIP
+	}
+	return "127.0.0.1"
+}
+
 func buildProxyHandler(logger *zap.SugaredLogger, env config, transport http.RoundTripper) *httputil.ReverseProxy {
-	target := net.JoinHostPort("127.0.0.1", env.UserPort)
+	target := net.JoinHostPort(userContainerAddress(env), env.UserPort)
 	httpProxy := pkghttp.NewHeaderPruningReverseProxy(target, pkghttp.NoHostOverride, activator.RevisionHeaders, false /* use HTTP */)
 	httpProxy.Transport = transport
 	httpProxy.ErrorHandler = pkghandler.Error(logger)

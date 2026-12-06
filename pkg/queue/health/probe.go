@@ -61,6 +61,7 @@ type TCPProbeConfigOptions struct {
 type GRPCProbeConfigOptions struct {
 	Timeout time.Duration
 	*corev1.GRPCAction
+	Host      string
 	KubeMajor string
 	KubeMinor string
 }
@@ -243,7 +244,11 @@ func GRPCProbe(config GRPCProbeConfigOptions) error {
 
 	defer cancel()
 
-	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(int(config.Port)))
+	host := config.Host
+	if host == "" {
+		host = "127.0.0.1"
+	}
+	addr := net.JoinHostPort(host, strconv.Itoa(int(config.Port)))
 	conn, err := grpc.NewClient(addr, opts...)
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {

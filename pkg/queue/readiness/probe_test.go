@@ -840,3 +840,110 @@ type grpcHealthServer struct {
 func (s *grpcHealthServer) Check(_ context.Context, _ *grpc_health_v1.HealthCheckRequest) (*grpc_health_v1.HealthCheckResponse, error) {
 	return &grpc_health_v1.HealthCheckResponse{Status: grpc_health_v1.HealthCheckResponse_SERVING}, nil
 }
+
+func TestSetDefaultHostForHTTPAndTCPAndGRPCProbes(t *testing.T) {
+	// Bind an HTTP server on IPv6 loopback [::1] if available (or 127.0.0.1 otherwise)
+	// to verify both SetDefaultHost resolution when Host=="" and net.JoinHostPort bracketing.
+	bindHost := "::1"
+	lis, err := net.Listen("tcp", net.JoinHostPort(bindHost, "0"))
+	if err != nil {
+		bindHost = "127.0.0.1"
+		lis, err = net.Listen("tcp", net.JoinHostPort(bindHost, "0"))
+		if err != nil {
+			t.Fatalf("net.Listen failed: %v", err)
+		}
+	}
+	srv := &http.Server{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		}),
+	}
+	go func() { _ = srv.Serve(lis) }()
+	t.Cleanup(func() { _ = srv.Close() })
+
+	port := int32(lis.Addr().(*net.TCPAddr).Port)
+
+	// HTTP probe with empty Host uses SetDefaultHost(bindHost).
+	httpPb := NewProbe([]*corev1.Probe{{
+		PeriodSeconds:    1,
+		TimeoutSeconds:   2,
+		SuccessThreshold: 1,
+		FailureThreshold: 1,
+		ProbeHandler: corev1.ProbeHandler{
+			HTTPGet: &corev1.HTTPGetAction{
+				Path:   "/healthz",
+				Port:   intstr.FromInt32(port),
+				Scheme: corev1.URISchemeHTTP,
+			},
+		},
+	}})
+	httpPb.SetUserProbeDefaultHost(bindHost)
+	if !httpPb.ProbeContainer() {
+		t.Errorf("HTTP probe with SetUserProbeDefaultHost(%q) failed", bindHost)
+	}
+
+	// TCP probe with empty Host uses SetUserProbeDefaultHost(bindHost) and brackets IPv6.
+	tcpPb := NewProbe([]*corev1.Probe{{
+		PeriodSeconds:    1,
+		TimeoutSeconds:   2,
+		SuccessThreshold: 1,
+		FailureThreshold: 1,
+		ProbeHandler: corev1.ProbeHandler{
+			TCPSocket: &corev1.TCPSocketAction{
+				Port: intstr.FromInt32(port),
+			},
+		},
+	}})
+	tcpPb.SetUserProbeDefaultHost(bindHost)
+	if !tcpPb.ProbeContainer() {
+		t.Errorf("TCP probe with SetUserProbeDefaultHost(%q) failed", bindHost)
+	}
+
+	// gRPC probe on user container uses SetUserProbeDefaultHost(bindHost), while a
+	// gRPC sidecar probe (probes[1]) keeps 127.0.0.1.
+	grpcLis, err := net.Listen("tcp", net.JoinHostPort(bindHost, "0"))
+	if err != nil {
+		t.Fatalf("gRPC net.Listen failed: %v", err)
+	}
+	gs := grpc.NewServer()
+	grpc_health_v1.RegisterHealthServer(gs, &grpcHealthServer{})
+	go func() { _ = gs.Serve(grpcLis) }()
+	t.Cleanup(gs.Stop)
+
+	sidecarGrpcLis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("sidecar gRPC net.Listen failed: %v", err)
+	}
+	sidecarGs := grpc.NewServer()
+	grpc_health_v1.RegisterHealthServer(sidecarGs, &grpcHealthServer{})
+	go func() { _ = sidecarGs.Serve(sidecarGrpcLis) }()
+	t.Cleanup(sidecarGs.Stop)
+
+	grpcPort := int32(grpcLis.Addr().(*net.TCPAddr).Port)
+	sidecarGrpcPort := int32(sidecarGrpcLis.Addr().(*net.TCPAddr).Port)
+	grpcPb := NewProbe([]*corev1.Probe{{
+		PeriodSeconds:    1,
+		TimeoutSeconds:   2,
+		SuccessThreshold: 1,
+		FailureThreshold: 1,
+		ProbeHandler: corev1.ProbeHandler{
+			GRPC: &corev1.GRPCAction{
+				Port: grpcPort,
+			},
+		},
+	}, {
+		PeriodSeconds:    1,
+		TimeoutSeconds:   2,
+		SuccessThreshold: 1,
+		FailureThreshold: 1,
+		ProbeHandler: corev1.ProbeHandler{
+			GRPC: &corev1.GRPCAction{
+				Port: sidecarGrpcPort,
+			},
+		},
+	}})
+	grpcPb.SetUserProbeDefaultHost(bindHost)
+	if !grpcPb.ProbeContainer() {
+		t.Errorf("multi-container gRPC probe with SetUserProbeDefaultHost(%q) failed", bindHost)
+	}
+}

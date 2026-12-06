@@ -405,6 +405,16 @@ func TestMakeQueueContainer(t *testing.T) {
 			})
 		}),
 	}, {
+		name: "queue-proxy pod IP enabled",
+		rev: revision("bar", "foo",
+			withContainers(containers),
+			WithRevisionAnnotations(map[string]string{apicfg.QueueProxyPodIPFeatureKey: string(apicfg.Enabled)})),
+		want: queueContainer(func(c *corev1.Container) {
+			c.Env = env(map[string]string{
+				"ENABLE_USER_CONTAINER_POD_IP": "true",
+			})
+		}),
+	}, {
 		name: "HTTP2 autodetection disabled",
 		rev: revision("bar", "foo",
 			withContainers(containers)),
@@ -1192,4 +1202,132 @@ func revConfig() *config.Config {
 		Network:       &netcfg.Config{},
 		Observability: &obsConfig,
 	}
+}
+
+func TestMakeQueueContainerPodIPReadinessProbes(t *testing.T) {
+	tests := []struct {
+		name      string
+		probe     *corev1.Probe
+		wantProbe string
+	}{{
+		name: "default TCP probe leaves host empty for runtime pod IP resolution",
+		probe: &corev1.Probe{
+			ProbeHandler: corev1.ProbeHandler{
+				TCPSocket: &corev1.TCPSocketAction{
+					Port: intstr.FromInt32(v1.DefaultUserPort),
+				},
+			},
+		},
+		wantProbe: fmt.Sprintf(`{"tcpSocket":{"port":%d}}`, v1.DefaultUserPort),
+	}, {
+		name: "HTTP probe without host leaves host empty for runtime pod IP resolution",
+		probe: &corev1.Probe{
+			ProbeHandler: corev1.ProbeHandler{
+				HTTPGet: &corev1.HTTPGetAction{
+					Path: "/healthz",
+					Port: intstr.FromInt32(v1.DefaultUserPort),
+				},
+			},
+		},
+		wantProbe: fmt.Sprintf(`{"httpGet":{"path":"/healthz","port":%d,"scheme":"HTTP"}}`, v1.DefaultUserPort),
+	}, {
+		name: "HTTP probe with explicit host preserves explicit host",
+		probe: &corev1.Probe{
+			ProbeHandler: corev1.ProbeHandler{
+				HTTPGet: &corev1.HTTPGetAction{
+					Host: "127.0.0.1",
+					Path: "/healthz",
+					Port: intstr.FromInt32(v1.DefaultUserPort),
+				},
+			},
+		},
+		wantProbe: fmt.Sprintf(`{"httpGet":{"path":"/healthz","port":%d,"host":"127.0.0.1","scheme":"HTTP"}}`, v1.DefaultUserPort),
+	}, {
+		name: "Exec probe translates to TCP probe with empty host for runtime pod IP resolution",
+		probe: &corev1.Probe{
+			ProbeHandler: corev1.ProbeHandler{
+				Exec: &corev1.ExecAction{
+					Command: []string{"/bin/true"},
+				},
+			},
+		},
+		wantProbe: fmt.Sprintf(`{"tcpSocket":{"port":%d}}`, v1.DefaultUserPort),
+	}}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			rev := revision("bar", "foo",
+				withContainers([]corev1.Container{{
+					Name:           servingContainerName,
+					Image:          "busybox",
+					ReadinessProbe: tc.probe,
+				}}),
+				WithRevisionAnnotations(map[string]string{
+					apicfg.QueueProxyPodIPFeatureKey: string(apicfg.Enabled),
+				}))
+			got, err := makeQueueContainer(rev, revConfig())
+			if err != nil {
+				t.Fatalf("makeQueueContainer failed: %v", err)
+			}
+			var gotProbe, gotFlag string
+			for _, ev := range got.Env {
+				switch ev.Name {
+				case "SERVING_READINESS_PROBE":
+					gotProbe = ev.Value
+				case "ENABLE_USER_CONTAINER_POD_IP":
+					gotFlag = ev.Value
+				}
+			}
+			if gotFlag != "true" {
+				t.Errorf("ENABLE_USER_CONTAINER_POD_IP = %q, want \"true\"", gotFlag)
+			}
+			if gotProbe != tc.wantProbe {
+				t.Errorf("SERVING_READINESS_PROBE = %s, want %s", gotProbe, tc.wantProbe)
+			}
+		})
+	}
+
+	t.Run("multi-container probing keeps sidecar probes on loopback", func(t *testing.T) {
+		rev := revision("bar", "foo",
+			withContainers([]corev1.Container{{
+				Name:  servingContainerName,
+				Image: "busybox",
+				Ports: []corev1.ContainerPort{{ContainerPort: 8080}},
+				ReadinessProbe: &corev1.Probe{
+					ProbeHandler: corev1.ProbeHandler{
+						TCPSocket: &corev1.TCPSocketAction{Port: intstr.FromInt32(8080)},
+					},
+				},
+			}, {
+				Name:  "sidecar",
+				Image: "busybox",
+				ReadinessProbe: &corev1.Probe{
+					ProbeHandler: corev1.ProbeHandler{
+						HTTPGet: &corev1.HTTPGetAction{
+							Path: "/ready",
+							Port: intstr.FromInt32(9090),
+						},
+					},
+				},
+			}}),
+			WithRevisionAnnotations(map[string]string{
+				apicfg.QueueProxyPodIPFeatureKey: string(apicfg.Enabled),
+			}))
+		cfg := revConfig()
+		cfg.Features.MultiContainerProbing = apicfg.Enabled
+		got, err := makeQueueContainer(rev, cfg)
+		if err != nil {
+			t.Fatalf("makeQueueContainer failed: %v", err)
+		}
+		var gotProbe string
+		for _, ev := range got.Env {
+			if ev.Name == "SERVING_READINESS_PROBE" {
+				gotProbe = ev.Value
+			}
+		}
+		wantProbe := `[{"tcpSocket":{"port":8080}},{"httpGet":{"path":"/ready","port":9090,"host":"127.0.0.1","scheme":"HTTP"}}]`
+		if gotProbe != wantProbe {
+			t.Errorf("SERVING_READINESS_PROBE = %s, want %s", gotProbe, wantProbe)
+		}
+	})
 }

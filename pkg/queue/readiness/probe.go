@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"sync"
 	"time"
@@ -57,6 +58,7 @@ type wrappedProbe struct {
 	pollTimeout     time.Duration // To make tests not run for 10 seconds.
 	out             io.Writer     // To make tests not log errors in good cases.
 	autoDetectHTTP2 bool          // Feature gate to enable HTTP2 auto-detection.
+	defaultHost     string        // Host to dial when the probe action leaves Host empty.
 }
 
 // gateValue is a write-once boolean impl.
@@ -99,6 +101,26 @@ func NewProbe(probes []*corev1.Probe) *Probe {
 		probes: wrappedProbes,
 		out:    os.Stderr,
 	}
+}
+
+// SetUserProbeDefaultHost sets the fallback host used for the serving (user)
+// container readiness probe (`probes[0]`) when its action leaves Host empty.
+// Sidecar probes (`probes[1:]`) retain loopback defaults so loopback-only
+// sidecars remain reachable.
+func (p *Probe) SetUserProbeDefaultHost(host string) {
+	if len(p.probes) > 0 && p.probes[0].Probe != nil {
+		p.probes[0].defaultHost = host
+	}
+}
+
+func (p *wrappedProbe) probeHost(explicit string) string {
+	if explicit != "" {
+		return explicit
+	}
+	if p.defaultHost != "" {
+		return p.defaultHost
+	}
+	return "127.0.0.1"
 }
 
 // NewProbeWithHTTP2AutoDetection returns a pointer to a new Probe that has HTTP2
@@ -219,7 +241,7 @@ func (p *wrappedProbe) doProbe(probe func(time.Duration) error) error {
 // if the probe count is greater than success threshold and false if TCP probe fails
 func (p *wrappedProbe) tcpProbe() error {
 	config := health.TCPProbeConfigOptions{
-		Address: p.TCPSocket.Host + ":" + p.TCPSocket.Port.String(),
+		Address: net.JoinHostPort(p.probeHost(p.TCPSocket.Host), p.TCPSocket.Port.String()),
 	}
 
 	return p.doProbe(func(to time.Duration) error {
@@ -232,8 +254,14 @@ func (p *wrappedProbe) tcpProbe() error {
 // otherwise HTTP probe polls condition function which returns true
 // if the probe count is greater than success threshold and false if HTTP probe fails
 func (p *wrappedProbe) httpProbe() error {
+	httpGet := p.HTTPGet
+	if httpGet.Host == "" {
+		copied := *httpGet
+		copied.Host = p.probeHost("")
+		httpGet = &copied
+	}
 	config := health.HTTPProbeConfigOptions{
-		HTTPGetAction: p.HTTPGet,
+		HTTPGetAction: httpGet,
 		MaxProtoMajor: 1,
 	}
 	if p.autoDetectHTTP2 {
@@ -252,6 +280,7 @@ func (p *wrappedProbe) httpProbe() error {
 func (p *wrappedProbe) grpcProbe() error {
 	config := health.GRPCProbeConfigOptions{
 		GRPCAction: p.GRPC,
+		Host:       p.probeHost(""),
 	}
 
 	return p.doProbe(func(to time.Duration) error {

@@ -18,6 +18,7 @@ package sharedmain
 
 import (
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -31,6 +32,7 @@ import (
 	"go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	"go.uber.org/zap"
 
 	netstats "knative.dev/networking/pkg/http/stats"
 	pkgnet "knative.dev/pkg/network"
@@ -126,6 +128,10 @@ func TestEnv(t *testing.T) {
 		"ENABLE_HTTP2_AUTO_DETECTION",
 		true,
 		"EnableHTTP2AutoDetection",
+	}, {
+		"ENABLE_USER_CONTAINER_POD_IP",
+		true,
+		"EnableUserContainerPodIP",
 	}, {
 		"CONTAINER_CONCURRENCY",
 		10,
@@ -278,4 +284,118 @@ func TestApplyOptions(t *testing.T) {
 			t.Errorf("proxyHandler.Transport = %v, want %v", proxyHandler.Transport, customTransport)
 		}
 	})
+}
+
+func TestBuildProxyHandlerUserContainerAddress(t *testing.T) {
+	tests := []struct {
+		name     string
+		env      config
+		wantHost string
+	}{{
+		name: "default dials loopback",
+		env: config{
+			UserPort: "8080",
+			Env:      Env{ServingPodIP: "10.244.1.9"},
+		},
+		wantHost: "127.0.0.1:8080",
+	}, {
+		name: "opt-in dials IPv4 pod IP",
+		env: config{
+			UserPort:                 "8080",
+			EnableUserContainerPodIP: true,
+			Env:                      Env{ServingPodIP: "10.244.1.9"},
+		},
+		wantHost: "10.244.1.9:8080",
+	}, {
+		name: "opt-in brackets IPv6 pod IP",
+		env: config{
+			UserPort:                 "8080",
+			EnableUserContainerPodIP: true,
+			Env:                      Env{ServingPodIP: "fd00::9"},
+		},
+		wantHost: "[fd00::9]:8080",
+	}}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var gotHost string
+			rt := pkgnet.RoundTripperFunc(func(r *http.Request) (*http.Response, error) {
+				gotHost = r.URL.Host
+				return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+			})
+			proxy := buildProxyHandler(zap.NewNop().Sugar(), tc.env, rt)
+			req := httptest.NewRequest(http.MethodGet, "http://hello.default.example.com/", nil)
+			req.Host = "hello.default.example.com"
+			resp := httptest.NewRecorder()
+			proxy.ServeHTTP(resp, req)
+			if gotHost != tc.wantHost {
+				t.Errorf("proxied URL.Host = %q, want %q", gotHost, tc.wantHost)
+			}
+		})
+	}
+}
+
+func TestProxyHandlerPodIPBypassesLocalhostDNSRebindingCheck(t *testing.T) {
+	var nonLoopbackIP string
+	addrs, _ := net.InterfaceAddrs()
+	for _, a := range addrs {
+		if n, ok := a.(*net.IPNet); ok && !n.IP.IsLoopback() && n.IP.To4() != nil && !n.IP.IsLinkLocalUnicast() {
+			nonLoopbackIP = n.IP.String()
+			break
+		}
+	}
+	if nonLoopbackIP == "" {
+		t.Skip("no non-loopback IPv4 interface available")
+	}
+
+	// Mirrors Go MCP SDK localhost DNS-rebinding protection: reject connections
+	// arriving on a loopback local address when Host is non-loopback.
+	lis, err := net.Listen("tcp", ":0")
+	if err != nil {
+		t.Fatalf("net.Listen failed: %v", err)
+	}
+	t.Cleanup(func() { _ = lis.Close() })
+
+	srv := &http.Server{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			localAddr, _ := r.Context().Value(http.LocalAddrContextKey).(net.Addr)
+			host, _, _ := net.SplitHostPort(localAddr.String())
+			if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() && r.Host != "127.0.0.1" {
+				http.Error(w, "Forbidden: invalid Host header", http.StatusForbidden)
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+		}),
+	}
+	go func() { _ = srv.Serve(lis) }()
+	t.Cleanup(func() { _ = srv.Close() })
+
+	_, port, _ := net.SplitHostPort(lis.Addr().String())
+
+	// Default loopback dial fails with 403 Forbidden.
+	defaultProxy := buildProxyHandler(zap.NewNop().Sugar(), config{
+		UserPort: port,
+		Env:      Env{ServingPodIP: nonLoopbackIP},
+	}, http.DefaultTransport)
+	req1 := httptest.NewRequest(http.MethodPost, "http://hello.default.example.com/", nil)
+	req1.Host = "hello.default.example.com"
+	rec1 := httptest.NewRecorder()
+	defaultProxy.ServeHTTP(rec1, req1)
+	if rec1.Code != http.StatusForbidden {
+		t.Fatalf("default loopback proxy status = %d, want 403", rec1.Code)
+	}
+
+	// Opt-in PodIP dial succeeds with 200 OK while preserving the external Host.
+	podIPProxy := buildProxyHandler(zap.NewNop().Sugar(), config{
+		UserPort:                 port,
+		EnableUserContainerPodIP: true,
+		Env:                      Env{ServingPodIP: nonLoopbackIP},
+	}, http.DefaultTransport)
+	req2 := httptest.NewRequest(http.MethodPost, "http://hello.default.example.com/", nil)
+	req2.Host = "hello.default.example.com"
+	rec2 := httptest.NewRecorder()
+	podIPProxy.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("pod-IP proxy status = %d, want 200", rec2.Code)
+	}
 }

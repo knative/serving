@@ -258,6 +258,9 @@ func makeQueueContainer(rev *v1.Revision, cfg *config.Config) (*corev1.Container
 	ports = append(ports, servingPort, queueHTTPSPort)
 
 	// User container (and queue-proxy) readiness probe
+	podIPFeature, podIPExists := rev.Annotations[apicfg.QueueProxyPodIPFeatureKey]
+	usePodIP := podIPExists && strings.EqualFold(podIPFeature, string(apicfg.Enabled))
+
 	userContainer := rev.Spec.GetContainer()
 	var queueProxyReadinessProbe, userContainerReadinessProbe *corev1.Probe
 	if userContainer.ReadinessProbe != nil {
@@ -277,7 +280,7 @@ func makeQueueContainer(rev *v1.Revision, cfg *config.Config) (*corev1.Container
 		// propagate the Ready state. We encode the original readiness probes as JSON in an
 		// environment variable for this health endpoint to use.
 		userContainerReadinessProbe = userContainer.ReadinessProbe.DeepCopy()
-		applyReadinessProbeDefaults(userContainerReadinessProbe, probePort)
+		applyReadinessProbeDefaults(userContainerReadinessProbe, probePort, usePodIP)
 
 		// After startup we'll directly use the same http health check endpoint the
 		// execprobe would have used (which will then check the user container).
@@ -316,7 +319,7 @@ func makeQueueContainer(rev *v1.Revision, cfg *config.Config) (*corev1.Container
 					return nil, fmt.Errorf("sidecar readiness probe does not define probe port on container: %s", sc.Name)
 				}
 				scProbe := sc.ReadinessProbe.DeepCopy()
-				applyReadinessProbeDefaults(scProbe, probePort)
+				applyReadinessProbeDefaults(scProbe, probePort, false)
 				readinessProbes = append(readinessProbes, scProbe)
 			}
 		}
@@ -445,29 +448,45 @@ func makeQueueContainer(rev *v1.Revision, cfg *config.Config) (*corev1.Container
 			Value: string(o11yConfig),
 		}},
 	}
+	if usePodIP {
+		c.Env = append(c.Env, corev1.EnvVar{
+			Name:  "ENABLE_USER_CONTAINER_POD_IP",
+			Value: "true",
+		})
+	}
 
 	return c, nil
 }
 
-func applyReadinessProbeDefaults(p *corev1.Probe, port int32) {
+func applyReadinessProbeDefaults(p *corev1.Probe, port int32, usePodIP bool) {
+	defaultHost := localAddress
+	if usePodIP {
+		// Leave Host empty in the encoded readiness probe when the user did not set
+		// an explicit host so queue-proxy resolves it to SERVING_POD_IP at runtime.
+		defaultHost = ""
+	}
 	switch {
 	case p == nil:
 		return
 	case p.HTTPGet != nil:
-		p.HTTPGet.Host = localAddress
+		if !usePodIP || p.HTTPGet.Host == "" {
+			p.HTTPGet.Host = defaultHost
+		}
 		p.HTTPGet.Port = intstr.FromInt32(port)
 
 		if p.HTTPGet.Scheme == "" {
 			p.HTTPGet.Scheme = corev1.URISchemeHTTP
 		}
 	case p.TCPSocket != nil:
-		p.TCPSocket.Host = localAddress
+		if !usePodIP || p.TCPSocket.Host == "" {
+			p.TCPSocket.Host = defaultHost
+		}
 		p.TCPSocket.Port = intstr.FromInt32(port)
 	case p.Exec != nil:
 		// User-defined ExecProbe will still be run on user/sidecar-container.
 		// Use TCP probe in queue-proxy.
 		p.TCPSocket = &corev1.TCPSocketAction{
-			Host: localAddress,
+			Host: defaultHost,
 			Port: intstr.FromInt32(port),
 		}
 		p.Exec = nil

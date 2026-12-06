@@ -46,6 +46,10 @@ const (
 const (
 	// AllowHTTPFullDuplexFeatureKey gates the use of http1 full duplex per workload
 	AllowHTTPFullDuplexFeatureKey = "features.knative.dev/http-full-duplex"
+
+	// QueueProxyPodIPFeatureKey gates connecting from queue-proxy to the user
+	// container via SERVING_POD_IP instead of 127.0.0.1 per workload.
+	QueueProxyPodIPFeatureKey = "features.knative.dev/queue-proxy-pod-ip"
 )
 
 // Feature config map keys that are used in schema-tweak
