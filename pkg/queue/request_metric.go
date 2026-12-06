@@ -19,6 +19,7 @@ package queue
 import (
 	"net/http"
 
+	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
 	"k8s.io/utils/clock"
 
@@ -27,10 +28,32 @@ import (
 	pkghttp "knative.dev/serving/pkg/http"
 )
 
+const (
+	minCachedStatusCode = 100
+	maxCachedStatusCode = 599
+)
+
 var (
 	scopeName     = "knative.dev/serving/pkg/queue"
 	latencyBounds = []float64{0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75, 1, 2.5, 5, 7.5, 10}
 )
+
+// Store each option in a one-element array so Record can reuse its variadic arguments.
+var statusRecordOpts = func() [maxCachedStatusCode - minCachedStatusCode + 1][1]metric.RecordOption {
+	var opts [maxCachedStatusCode - minCachedStatusCode + 1][1]metric.RecordOption
+	for i := range opts {
+		set := attribute.NewSet(semconv.HTTPResponseStatusCode(i + minCachedStatusCode))
+		opts[i][0] = metric.WithAttributeSet(set)
+	}
+	return opts
+}()
+
+func statusRecordOptions(status int) []metric.RecordOption {
+	if status >= minCachedStatusCode && status <= maxCachedStatusCode {
+		return statusRecordOpts[status-minCachedStatusCode][:]
+	}
+	return []metric.RecordOption{metric.WithAttributes(semconv.HTTPResponseStatusCode(status))}
+}
 
 type appRequestMetricsHandler struct {
 	next    http.Handler
@@ -103,9 +126,7 @@ func (h *appRequestMetricsHandler) ServeHTTP(w http.ResponseWriter, r *http.Requ
 		}
 
 		elapsedTime := latency.Seconds()
-		h.duration.Record(r.Context(), elapsedTime,
-			metric.WithAttributes(semconv.HTTPResponseStatusCode(status)),
-		)
+		h.duration.Record(r.Context(), elapsedTime, statusRecordOptions(status)...)
 
 		if err != nil {
 			panic(err)
