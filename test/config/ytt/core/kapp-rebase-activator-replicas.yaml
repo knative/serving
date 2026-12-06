@@ -9,3 +9,7 @@ rebaseRules:
       kind: Deployment
       name: activator
       namespace: knative-serving
+  - kindNamespaceNameMatcher:
+      kind: Deployment
+      name: webhook
+      namespace: knative-serving
