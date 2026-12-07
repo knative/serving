@@ -17,6 +17,7 @@ limitations under the License.
 package deployment
 
 import (
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -166,6 +167,21 @@ func TestControllerConfiguration(t *testing.T) {
 		data: map[string]string{
 			QueueSidecarImageKey: defaultSidecarImage,
 			ProgressDeadlineKey:  "444s",
+		},
+	}, {
+		// The longest deadline that still fits the Deployment's int32 progressDeadlineSeconds.
+		name: "controller configuration maximum progress deadline",
+		wantConfig: &Config{
+			RegistriesSkippingTagResolving: sets.New("kind.local", "ko.local", "dev.local"),
+			DigestResolutionTimeout:        digestResolutionTimeoutDefault,
+			QueueSidecarImage:              defaultSidecarImage,
+			QueueSidecarCPURequest:         &QueueSidecarCPURequestDefault,
+			ProgressDeadline:               math.MaxInt32 * time.Second,
+			DefaultAffinityType:            defaultAffinityTypeValue,
+		},
+		data: map[string]string{
+			QueueSidecarImageKey: defaultSidecarImage,
+			ProgressDeadlineKey:  "596523h14m7s",
 		},
 	}, {
 		name: "controller configuration good digest resolution timeout",
