@@ -259,6 +259,14 @@ func TestControllerConfiguration(t *testing.T) {
 			ProgressDeadlineKey:  "1982ms",
 		},
 	}, {
+		// One second more than progressDeadlineSeconds (an int32) can hold.
+		name:    "controller configuration progress deadline overflows int32 seconds",
+		wantErr: true,
+		data: map[string]string{
+			QueueSidecarImageKey: defaultSidecarImage,
+			ProgressDeadlineKey:  "596523h14m8s",
+		},
+	}, {
 		name: "legacy keys supported",
 		data: map[string]string{
 			// Legacy keys for backwards compatibility

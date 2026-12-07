@@ -243,6 +243,11 @@ func validateProgressDeadlineAnnotation(annos map[string]string) *apis.FieldErro
 				Paths:   []string{k},
 			}
 		}
+		// The deadline becomes the Deployment's int32 progressDeadlineSeconds,
+		// so a longer value would overflow it.
+		if d > math.MaxInt32*time.Second {
+			return apis.ErrOutOfBoundsValue(v, time.Second, math.MaxInt32*time.Second, k)
+		}
 	}
 	return nil
 }
