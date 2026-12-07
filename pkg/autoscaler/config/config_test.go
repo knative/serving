@@ -17,6 +17,7 @@ limitations under the License.
 package config
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -430,8 +431,12 @@ func TestNewConfigNonFiniteFloats(t *testing.T) {
 	for _, key := range keys {
 		for _, value := range []string{"NaN", "Inf", "-Inf"} {
 			t.Run(key+"="+value, func(t *testing.T) {
-				if _, err := NewConfigFromMap(map[string]string{key: value}); err == nil {
-					t.Errorf("NewConfigFromMap(%s=%s) = nil error, want an error", key, value)
+				got, err := NewConfigFromMap(map[string]string{key: value})
+				if want := key + " must be a finite number"; err == nil || !strings.Contains(err.Error(), want) {
+					t.Errorf("NewConfigFromMap(%s=%s) = %v, want an error containing %q", key, value, err, want)
+				}
+				if got != nil {
+					t.Errorf("NewConfigFromMap(%s=%s) returned a config, want nil", key, value)
 				}
 			})
 		}
