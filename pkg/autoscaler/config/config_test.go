@@ -412,3 +412,28 @@ func TestNewConfig(t *testing.T) {
 		})
 	}
 }
+
+func TestNewConfigNonFiniteFloats(t *testing.T) {
+	// NaN fails every comparison, so it slipped past the range checks,
+	// and infinities reached the autoscaler's scaling math.
+	keys := []string{
+		"max-scale-up-rate",
+		"max-scale-down-rate",
+		"container-concurrency-target-percentage",
+		"container-concurrency-target-default",
+		"requests-per-second-target-default",
+		"target-burst-capacity",
+		"panic-window-percentage",
+		"activator-capacity",
+		"panic-threshold-percentage",
+	}
+	for _, key := range keys {
+		for _, value := range []string{"NaN", "Inf", "-Inf"} {
+			t.Run(key+"="+value, func(t *testing.T) {
+				if _, err := NewConfigFromMap(map[string]string{key: value}); err == nil {
+					t.Errorf("NewConfigFromMap(%s=%s) = nil error, want an error", key, value)
+				}
+			})
+		}
+	}
+}
