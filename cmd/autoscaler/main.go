@@ -168,7 +168,11 @@ func main() {
 
 	// accept is the func to call when this pod owns the Revision for this StatMessage.
 	accept := func(sm asmetrics.StatMessage) {
-		collector.Record(sm.Key, time.Unix(sm.Stat.Timestamp, 0), sm.Stat)
+		recordTime := sm.ReceivedAt
+		if recordTime.IsZero() {
+			recordTime = time.Unix(sm.Stat.Timestamp, 0)
+		}
+		collector.Record(sm.Key, recordTime, sm.Stat)
 		multiScaler.Poke(sm.Key, sm.Stat)
 	}
 
@@ -208,7 +212,8 @@ func main() {
 		for sm := range statsCh {
 			// Set the timestamp when first receiving the stat.
 			if sm.Stat.Timestamp == 0 {
-				sm.Stat.Timestamp = time.Now().Unix()
+				sm.ReceivedAt = time.Now()
+				sm.Stat.Timestamp = sm.ReceivedAt.Unix()
 			}
 			f.Process(sm)
 		}
