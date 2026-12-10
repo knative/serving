@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"go.opentelemetry.io/otel/attribute"
+	otelmetric "go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	clocktest "k8s.io/utils/clock/testing"
@@ -102,6 +103,17 @@ func TestAppRequestMetricsHandler(t *testing.T) {
 
 	// should be no changes so we run the same assertion
 	assertMetrics(t, reader, http.StatusOK)
+}
+
+func TestStatusRecordOptions(t *testing.T) {
+	for _, status := range []int{99, 100, http.StatusOK, 599, 600, 999} {
+		config := otelmetric.NewRecordConfig(statusRecordOptions(status))
+		got := config.Attributes()
+		want := attribute.NewSet(semconv.HTTPResponseStatusCode(status))
+		if !got.Equals(&want) {
+			t.Errorf("statusRecordOptions(%d) recorded %v, want %v", status, got.ToSlice(), want.ToSlice())
+		}
+	}
 }
 
 func assertMetrics(t *testing.T, reader *metric.ManualReader, status int) {
