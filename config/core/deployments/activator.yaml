@@ -67,6 +67,10 @@ spec:
         # Run Activator with GC collection when newly generated memory is 500%.
         - name: GOGC
           value: "500"
+        - name: MEMORY_LIMIT
+          valueFrom:
+            resourceFieldRef:
+              resource: limits.memory
         - name: POD_NAME
           valueFrom:
             fieldRef:

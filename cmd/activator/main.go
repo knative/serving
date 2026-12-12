@@ -23,6 +23,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"runtime/debug"
 	"strconv"
 	"sync"
 	"time"
@@ -72,6 +73,10 @@ const (
 
 	// The port on which autoscaler WebSocket server listens.
 	autoscalerPort = ":8080"
+
+	// Percentage of the container memory limit used to set GOMEMLIMIT,
+	// so the garbage collector runs before the container runs out of memory
+	goMemLimitPercent = 90
 )
 
 type config struct {
@@ -85,6 +90,8 @@ type config struct {
 
 	ProbeTimeout   string `split_words:"true" default:"300ms"`
 	ProbeFrequency string `split_words:"true" default:"200ms"`
+	MemoryLimit    int64  `split_words:"true"`
+	GoMemLimit     string `envconfig:"GOMEMLIMIT"`
 }
 
 func main() {
@@ -131,6 +138,17 @@ func main() {
 	)
 	ctx = pkglogging.WithLogger(ctx, logger)
 	defer flush(logger)
+
+	// Unless GOMEMLIMIT is set, the Go memory is limited by default to 90% of the container
+	// memory limit, so the garbage collector runs more often when memory spikes close to the limit,
+	// reducing the chance of the activator being OOMKilled
+	// https://github.com/knative/serving/issues/13843
+	if env.GoMemLimit == "" {
+		if limit := goMemLimit(env.MemoryLimit); limit > 0 {
+			debug.SetMemoryLimit(limit)
+			logger.Infof("Go memory limit set to %d bytes", limit)
+		}
+	}
 
 	pprof := k8sruntime.NewProfilingServer(logger.Named("pprof"))
 
@@ -365,4 +383,11 @@ func flush(logger *zap.SugaredLogger) {
 	logger.Sync()
 	os.Stdout.Sync()
 	os.Stderr.Sync()
+}
+
+func goMemLimit(memoryLimit int64) int64 {
+	if memoryLimit <= 0 {
+		return 0
+	}
+	return memoryLimit * goMemLimitPercent / 100
 }
