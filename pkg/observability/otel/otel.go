@@ -65,8 +65,8 @@ func SetupObservabilityOrDie(
 		cfg.Metrics,
 		metric.WithResource(resource),
 		// A limit of 0 disables the cardinality limit OpenTelemetry SDK 1.44
-		// introduced, whose default of 2000 drops metrics for installations
-		// with more than 2000 revisions. See #16904.
+		// introduced. Its default of 2000 drops metrics once a component
+		// exports more than 2000 attribute sets. See #16904.
 		metric.WithCardinalityLimit(0),
 	)
 	if err != nil {
