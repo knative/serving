@@ -234,6 +234,12 @@ func markResourceNotOwned(rType, name string) PodAutoscalerOption {
 	}
 }
 
+func markSKSFailed(reason, message string) PodAutoscalerOption {
+	return func(pa *autoscalingv1alpha1.PodAutoscaler) {
+		pa.Status.MarkSKSFailed(reason, message)
+	}
+}
+
 func TestReconcile(t *testing.T) {
 	const (
 		deployName   = testRevision + "-deployment"
@@ -246,6 +252,10 @@ func TestReconcile(t *testing.T) {
 		scaledAct  = 4 // 11 or 12 ready pods + 200 TBC
 	)
 	privateSvc := names.PrivateService(testRevision)
+	sksCreateForbidden := apierrors.NewForbidden(nv1a1.Resource("serverlessservices"), "",
+		errors.New("inducing terminal failure for create serverlessservices"))
+	sksUpdateForbidden := apierrors.NewForbidden(nv1a1.Resource("serverlessservices"), "",
+		errors.New("inducing terminal failure for update serverlessservices"))
 
 	// Set up a default deployment with the appropriate scale so that we don't
 	// see patches to correct that scale.
@@ -670,6 +680,29 @@ func TestReconcile(t *testing.T) {
 				"error reconciling SKS: error creating SKS test-revision: inducing failure for create serverlessservices"),
 		},
 	}, {
+		Name: "sks creation is rejected",
+		Key:  key,
+		Objects: []runtime.Object{
+			kpa(testNamespace, testRevision, WithTraffic, WithPAMetricsService(privateSvc), withScales(1, defaultScale), WithObservedGeneration(1)),
+			metric(testNamespace, testRevision),
+			defaultDeployment,
+		},
+		WithReactors: []clientgotesting.ReactionFunc{
+			InduceTerminalFailure("create", "serverlessservices"),
+		},
+		WantErr: true,
+		WantCreates: []runtime.Object{
+			sks(testNamespace, testRevision, WithDeployRef(deployName), WithProxyMode, WithNumActivators(minActivators), sksNoConds),
+		},
+		WantStatusUpdates: []clientgotesting.UpdateActionImpl{{
+			Object: kpa(testNamespace, testRevision, WithTraffic, WithPAMetricsService(privateSvc), withScales(1, defaultScale), WithObservedGeneration(1),
+				markSKSFailed(autoscalingv1alpha1.ReasonFailedCreate, v1.ResourceFailedCreateMessage("ServerlessService", testRevision, sksCreateForbidden))),
+		}},
+		WantEvents: []string{
+			Eventf(corev1.EventTypeWarning, "InternalError",
+				"error reconciling SKS: error creating SKS test-revision: %v", sksCreateForbidden),
+		},
+	}, {
 		Name: "sks cannot be updated",
 		Key:  key,
 		Objects: []runtime.Object{
@@ -687,6 +720,29 @@ func TestReconcile(t *testing.T) {
 		}},
 		WantEvents: []string{
 			Eventf(corev1.EventTypeWarning, "InternalError", "error reconciling SKS: error updating SKS test-revision: inducing failure for update serverlessservices"),
+		},
+	}, {
+		Name: "sks update is rejected",
+		Key:  key,
+		Objects: []runtime.Object{
+			kpa(testNamespace, testRevision, withScales(1, defaultScale), WithPAMetricsService(privateSvc), WithTraffic, WithObservedGeneration(1)),
+			sks(testNamespace, testRevision, WithProxyMode, WithDeployRef("bar")),
+			metric(testNamespace, testRevision),
+			defaultDeployment,
+		},
+		WithReactors: []clientgotesting.ReactionFunc{
+			InduceTerminalFailure("update", "serverlessservices"),
+		},
+		WantErr: true,
+		WantUpdates: []clientgotesting.UpdateActionImpl{{
+			Object: sks(testNamespace, testRevision, WithProxyMode, WithDeployRef(deployName), WithNumActivators(minActivators)),
+		}},
+		WantStatusUpdates: []clientgotesting.UpdateActionImpl{{
+			Object: kpa(testNamespace, testRevision, withScales(1, defaultScale), WithPAMetricsService(privateSvc), WithTraffic, WithObservedGeneration(1),
+				markSKSFailed(autoscalingv1alpha1.ReasonFailedUpdate, v1.ResourceFailedUpdateMessage("ServerlessService", testRevision, sksUpdateForbidden))),
+		}},
+		WantEvents: []string{
+			Eventf(corev1.EventTypeWarning, "InternalError", "error reconciling SKS: error updating SKS test-revision: %v", sksUpdateForbidden),
 		},
 	}, {
 		Name: "sks is disowned",

@@ -377,6 +377,33 @@ func TestReconcile(t *testing.T) {
 			Eventf(corev1.EventTypeWarning, "InternalError", "failed to update HPA: inducing failure for update horizontalpodautoscalers"),
 		},
 	}, {
+		Name: "update hpa is rejected",
+		Objects: []runtime.Object{
+			pa(testNamespace, testRevision, WithHPAClass, WithPASKSReady, WithScaleTargetInitialized,
+				WithTraffic, withScales(0, 0),
+				WithPAStatusService(testRevision), WithTargetAnnotation("1")),
+			hpa(pa(testNamespace, testRevision, WithHPAClass, WithMetricAnnotation("cpu"))),
+			sks(testNamespace, testRevision, WithDeployRef(deployName), WithSKSReady, WithNumActivators(0)),
+			deploy(testNamespace, testRevision),
+		},
+		Key: key(testNamespace, testRevision),
+		WantUpdates: []ktesting.UpdateActionImpl{{
+			Object: hpa(pa(testNamespace, testRevision, WithHPAClass, WithTargetAnnotation("1"), WithMetricAnnotation("cpu"))),
+		}},
+		WantStatusUpdates: []ktesting.UpdateActionImpl{{
+			Object: pa(testNamespace, testRevision, WithHPAClass, WithPASKSReady, WithScaleTargetInitialized,
+				withScales(0, 0), WithPAStatusService(testRevision), WithTargetAnnotation("1"),
+				WithNoTraffic(autoscalingv1alpha1.ReasonFailedUpdate, `Failed to update HorizontalPodAutoscaler "test-revision".`)),
+		}},
+		WantErr: true,
+		WithReactors: []ktesting.ReactionFunc{
+			InduceTerminalFailure("update", "horizontalpodautoscalers"),
+		},
+		WantEvents: []string{
+			Eventf(corev1.EventTypeWarning, "InternalError",
+				"failed to update HPA: horizontalpodautoscalers.autoscaling is forbidden: inducing terminal failure for update horizontalpodautoscalers"),
+		},
+	}, {
 		Name: "update hpa with target usage",
 		Objects: []runtime.Object{
 			pa(testNamespace, testRevision, WithHPAClass, WithPASKSReady,
@@ -410,6 +437,23 @@ func TestReconcile(t *testing.T) {
 		WithReactors: []ktesting.ReactionFunc{
 			InduceFailure("create", "horizontalpodautoscalers"),
 		},
+		WantErr: true,
+		WantEvents: []string{
+			Eventf(corev1.EventTypeWarning, "InternalError", "failed to create HPA: inducing failure for create horizontalpodautoscalers"),
+		},
+	}, {
+		Name: "terminal failure to create HPA",
+		Objects: []runtime.Object{
+			pa(testNamespace, testRevision, withScales(0, 0), WithHPAClass),
+			deploy(testNamespace, testRevision),
+		},
+		Key: key(testNamespace, testRevision),
+		WantCreates: []runtime.Object{
+			hpa(pa(testNamespace, testRevision, WithHPAClass, WithMetricAnnotation("cpu"))),
+		},
+		WithReactors: []ktesting.ReactionFunc{
+			InduceTerminalFailure("create", "horizontalpodautoscalers"),
+		},
 		WantStatusUpdates: []ktesting.UpdateActionImpl{{
 			Object: pa(testNamespace, testRevision, WithHPAClass, withScales(0, 0),
 				WithNoTraffic(
@@ -417,7 +461,8 @@ func TestReconcile(t *testing.T) {
 		}},
 		WantErr: true,
 		WantEvents: []string{
-			Eventf(corev1.EventTypeWarning, "InternalError", "failed to create HPA: inducing failure for create horizontalpodautoscalers"),
+			Eventf(corev1.EventTypeWarning, "InternalError",
+				"failed to create HPA: horizontalpodautoscalers.autoscaling is forbidden: inducing terminal failure for create horizontalpodautoscalers"),
 		},
 	}}
 
