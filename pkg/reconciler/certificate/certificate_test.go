@@ -48,6 +48,7 @@ import (
 	pkgreconciler "knative.dev/pkg/reconciler"
 	pkgreconcilertesting "knative.dev/pkg/reconciler/testing"
 	"knative.dev/pkg/system"
+	servingv1 "knative.dev/serving/pkg/apis/serving/v1"
 	fakecertmanagerclient "knative.dev/serving/pkg/client/certmanager/injection/client/fake"
 	_ "knative.dev/serving/pkg/client/certmanager/injection/informers/acme/v1/challenge/fake"
 	_ "knative.dev/serving/pkg/client/certmanager/injection/informers/certmanager/v1/certificate/fake"
@@ -55,6 +56,7 @@ import (
 	certmanagertesting "knative.dev/serving/pkg/client/certmanager/testing"
 	"knative.dev/serving/pkg/reconciler/certificate/config"
 	"knative.dev/serving/pkg/reconciler/certificate/resources"
+	servingtesting "knative.dev/serving/pkg/reconciler/testing/v1"
 )
 
 const generation = 23132
@@ -494,6 +496,66 @@ func TestReconcile(t *testing.T) {
 				}),
 		}},
 	}, {
+		Name: "cm certificate creation is rejected",
+		Key:  "foo/knCert",
+		Objects: []runtime.Object{
+			knCert("knCert", "foo"),
+			nonHTTP01Issuer,
+		},
+		WantErr: true,
+		WithReactors: []clientgotesting.ReactionFunc{
+			servingtesting.InduceTerminalFailure("create", "certificates"),
+		},
+		WantEvents: []string{
+			pkgreconcilertesting.Eventf(corev1.EventTypeWarning, "CreationFailed", "Failed to create Cert-Manager Certificate knCert/foo: certificates.cert-manager.io is forbidden: inducing terminal failure for create certificates"),
+			pkgreconcilertesting.Eventf(corev1.EventTypeWarning, "InternalError", "failed to create Cert-Manager Certificate: certificates.cert-manager.io is forbidden: inducing terminal failure for create certificates"),
+		},
+		WantCreates: []runtime.Object{
+			externalCert,
+		},
+		WantStatusUpdates: []clientgotesting.UpdateActionImpl{{
+			Object: knCertWithStatus("knCert", "foo", failedStatus(generation, servingv1.ReasonFailedCreate,
+				`Failed to create CertManagerCertificate "knCert": certificates.cert-manager.io is forbidden: inducing terminal failure for create certificates`)),
+		}},
+	}, {
+		Name: "cm certificate update is rejected",
+		Key:  "foo/knCert",
+		Objects: []runtime.Object{
+			knCertWithStatusAndGeneration("knCert", "foo",
+				&v1alpha1.CertificateStatus{
+					Status: duckv1.Status{
+						ObservedGeneration: generation + 1,
+						Conditions: duckv1.Conditions{{
+							Type:   v1alpha1.CertificateConditionReady,
+							Status: corev1.ConditionTrue,
+						}},
+					},
+				}, generation+1),
+			cmCert("knCert", "foo", incorrectDNSNames),
+			nonHTTP01Issuer,
+		},
+		WantErr: true,
+		WithReactors: []clientgotesting.ReactionFunc{
+			func(action clientgotesting.Action) (bool, runtime.Object, error) {
+				if action.GetResource().Group != cmv1.SchemeGroupVersion.Group {
+					return false, nil, nil
+				}
+				return servingtesting.InduceTerminalFailure("update", "certificates")(action)
+			},
+		},
+		WantUpdates: []clientgotesting.UpdateActionImpl{{
+			Object: cmCert("knCert", "foo", correctDNSNames),
+		}},
+		WantStatusUpdates: []clientgotesting.UpdateActionImpl{{
+			Object: knCertWithStatusAndGeneration("knCert", "foo", failedStatus(generation+1, servingv1.ReasonFailedUpdate,
+				`Failed to update CertManagerCertificate "knCert": certificates.cert-manager.io is forbidden: inducing terminal failure for update certificates`), generation+1),
+		}},
+		WantEvents: []string{
+			pkgreconcilertesting.Eventf(corev1.EventTypeWarning, "UpdateFailed", "Failed to create Cert-Manager Certificate %s: %v",
+				"foo/knCert", "certificates.cert-manager.io is forbidden: inducing terminal failure for update certificates"),
+			pkgreconcilertesting.Eventf(corev1.EventTypeWarning, "InternalError", "failed to update Cert-Manager Certificate: certificates.cert-manager.io is forbidden: inducing terminal failure for update certificates"),
+		},
+	}, {
 		Name: "create clusterLocalIssuer CM certificate matching Knative Certificate, with retry",
 		Key:  "foo/knCert",
 		Objects: []runtime.Object{
@@ -826,6 +888,14 @@ func knCertDomainTooLong(name, namespace string, status *v1alpha1.CertificateSta
 		},
 		Status: *status,
 	}
+}
+
+func failedStatus(observedGeneration int64, reason, message string) *v1alpha1.CertificateStatus {
+	status := &v1alpha1.CertificateStatus{}
+	status.ObservedGeneration = observedGeneration
+	status.InitializeConditions()
+	status.MarkFailed(reason, message)
+	return status
 }
 
 func knCertWithStatus(name, namespace string, status *v1alpha1.CertificateStatus) *v1alpha1.Certificate {
