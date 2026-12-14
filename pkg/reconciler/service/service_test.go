@@ -486,6 +486,113 @@ func TestReconcile(t *testing.T) {
 			Eventf(corev1.EventTypeWarning, "InternalError", "failed to reconcile Configuration: inducing failure for update configurations"),
 		},
 	}, {
+		Name:    "route creation is rejected",
+		WantErr: true,
+		WithReactors: []clientgotesting.ReactionFunc{
+			InduceTerminalFailure("create", "routes"),
+		},
+		Objects: []runtime.Object{
+			DefaultService("create-route-rejected", "foo", WithRunLatestRollout, WithServiceGeneration(1)),
+		},
+		Key: "foo/create-route-rejected",
+		WantCreates: []runtime.Object{
+			config("create-route-rejected", "foo", WithRunLatestRollout),
+			route("create-route-rejected", "foo", WithRunLatestRollout),
+		},
+		WantStatusUpdates: []clientgotesting.UpdateActionImpl{{
+			Object: DefaultService("create-route-rejected", "foo", WithRunLatestRollout,
+				WithInitSvcConditions, WithServiceObservedGenFailure,
+				WithServiceGeneration(1), WithServiceObservedGeneration,
+				markRouteFailed(v1.ReasonFailedCreate,
+					`Failed to create Route "create-route-rejected": routes.serving.knative.dev is forbidden: inducing terminal failure for create routes`)),
+		}},
+		WantEvents: []string{
+			Eventf(corev1.EventTypeNormal, "Created", "Created Configuration %q", "create-route-rejected"),
+			Eventf(corev1.EventTypeWarning, "CreationFailed", "Failed to create Route %q: %v",
+				"create-route-rejected", "routes.serving.knative.dev is forbidden: inducing terminal failure for create routes"),
+			Eventf(corev1.EventTypeWarning, "InternalError",
+				"failed to create Route: routes.serving.knative.dev is forbidden: inducing terminal failure for create routes"),
+		},
+	}, {
+		Name:    "configuration creation is rejected",
+		WantErr: true,
+		WithReactors: []clientgotesting.ReactionFunc{
+			InduceTerminalFailure("create", "configurations"),
+		},
+		Objects: []runtime.Object{
+			DefaultService("create-config-rejected", "foo", WithRunLatestRollout, WithServiceGeneration(1)),
+		},
+		Key: "foo/create-config-rejected",
+		WantCreates: []runtime.Object{
+			config("create-config-rejected", "foo", WithRunLatestRollout),
+		},
+		WantStatusUpdates: []clientgotesting.UpdateActionImpl{{
+			Object: DefaultService("create-config-rejected", "foo", WithRunLatestRollout,
+				WithInitSvcConditions, WithServiceObservedGenFailure,
+				WithServiceGeneration(1), WithServiceObservedGeneration,
+				markConfigurationFailed(v1.ReasonFailedCreate,
+					`Failed to create Configuration "create-config-rejected": configurations.serving.knative.dev is forbidden: inducing terminal failure for create configurations`)),
+		}},
+		WantEvents: []string{
+			Eventf(corev1.EventTypeWarning, "CreationFailed", "Failed to create Configuration %q: %v",
+				"create-config-rejected", "configurations.serving.knative.dev is forbidden: inducing terminal failure for create configurations"),
+			Eventf(corev1.EventTypeWarning, "InternalError",
+				"failed to create Configuration: configurations.serving.knative.dev is forbidden: inducing terminal failure for create configurations"),
+		},
+	}, {
+		Name:    "route update is rejected",
+		WantErr: true,
+		WithReactors: []clientgotesting.ReactionFunc{
+			InduceTerminalFailure("update", "routes"),
+		},
+		Objects: []runtime.Object{
+			DefaultService("update-route-rejected", "foo", WithRunLatestRollout,
+				WithInitSvcConditions),
+			route("update-route-rejected", "foo", WithRunLatestRollout, withEmptyRouteSpec),
+			config("update-route-rejected", "foo", WithRunLatestRollout),
+		},
+		Key: "foo/update-route-rejected",
+		WantUpdates: []clientgotesting.UpdateActionImpl{{
+			Object: route("update-route-rejected", "foo", WithRunLatestRollout),
+		}},
+		WantStatusUpdates: []clientgotesting.UpdateActionImpl{{
+			Object: DefaultService("update-route-rejected", "foo", WithRunLatestRollout,
+				WithInitSvcConditions,
+				markRouteFailed(v1.ReasonFailedUpdate,
+					`Failed to update Route "update-route-rejected": routes.serving.knative.dev is forbidden: inducing terminal failure for update routes`)),
+		}},
+		WantEvents: []string{
+			Eventf(corev1.EventTypeWarning, "InternalError",
+				"failed to reconcile Route: routes.serving.knative.dev is forbidden: inducing terminal failure for update routes"),
+		},
+	}, {
+		Name:    "configuration update is rejected",
+		WantErr: true,
+		WithReactors: []clientgotesting.ReactionFunc{
+			InduceTerminalFailure("update", "configurations"),
+		},
+		Objects: []runtime.Object{
+			DefaultService("update-config-rejected", "foo", WithRunLatestRollout,
+				WithInitSvcConditions, WithServiceGeneration(1), WithServiceObservedGeneration),
+			route("update-config-rejected", "foo", WithRunLatestRollout),
+			config("update-config-rejected", "foo", WithRunLatestRollout,
+				WithConfigContainerConcurrency(5)),
+		},
+		Key: "foo/update-config-rejected",
+		WantUpdates: []clientgotesting.UpdateActionImpl{{
+			Object: config("update-config-rejected", "foo", WithRunLatestRollout),
+		}},
+		WantStatusUpdates: []clientgotesting.UpdateActionImpl{{
+			Object: DefaultService("update-config-rejected", "foo", WithRunLatestRollout,
+				WithInitSvcConditions, WithServiceGeneration(1), WithServiceObservedGeneration,
+				markConfigurationFailed(v1.ReasonFailedUpdate,
+					`Failed to update Configuration "update-config-rejected": configurations.serving.knative.dev is forbidden: inducing terminal failure for update configurations`)),
+		}},
+		WantEvents: []string{
+			Eventf(corev1.EventTypeWarning, "InternalError",
+				"failed to reconcile Configuration: configurations.serving.knative.dev is forbidden: inducing terminal failure for update configurations"),
+		},
+	}, {
 		Name: "failure updating service status",
 		// Induce a failure updating the service status.
 		WantErr: true,
@@ -837,6 +944,18 @@ func route(name, namespace string, so ServiceOption, ro ...RouteOption) *v1.Rout
 		opt(route)
 	}
 	return route
+}
+
+func markConfigurationFailed(reason, message string) ServiceOption {
+	return func(s *v1.Service) {
+		s.Status.MarkConfigurationFailed(reason, message)
+	}
+}
+
+func markRouteFailed(reason, message string) ServiceOption {
+	return func(s *v1.Service) {
+		s.Status.MarkRouteFailed(reason, message)
+	}
 }
 
 func withEmptyRouteSpec(rt *v1.Route) {

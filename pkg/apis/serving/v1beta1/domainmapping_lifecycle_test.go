@@ -99,6 +99,18 @@ func TestDomainClaimConditions(t *testing.T) {
 	apistest.CheckConditionFailed(dms, DomainMappingConditionReady, t)
 }
 
+func TestIngressFailedCondition(t *testing.T) {
+	dms := &DomainMappingStatus{}
+	dms.InitializeConditions()
+
+	dms.MarkIngressFailed("FailedCreate", "ingress rejected")
+	apistest.CheckConditionFailed(dms, DomainMappingConditionIngressReady, t)
+	apistest.CheckConditionFailed(dms, DomainMappingConditionReady, t)
+	if got := dms.GetCondition(DomainMappingConditionIngressReady); got.Reason != "FailedCreate" || got.Message != "ingress rejected" {
+		t.Errorf("IngressReady = %s: %s, want %s: %s", got.Reason, got.Message, "FailedCreate", "ingress rejected")
+	}
+}
+
 func TestReferenceResolvedCondition(t *testing.T) {
 	dms := &DomainMappingStatus{}
 
