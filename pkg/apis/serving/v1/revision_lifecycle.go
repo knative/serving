@@ -46,6 +46,14 @@ const (
 	// false due to resource ownership issues.
 	ReasonNotOwned = "NotOwned"
 
+	// ReasonFailedCreate defines the reason for marking revision availability status as
+	// false if a resource the revision depends on could not be created.
+	ReasonFailedCreate = "FailedCreate"
+
+	// ReasonFailedUpdate defines the reason for marking revision availability status as
+	// false if a resource the revision depends on could not be updated.
+	ReasonFailedUpdate = "FailedUpdate"
+
 	// ReasonProgressDeadlineExceeded defines the reason for marking revision availability
 	// status as false if progress has exceeded the deadline.
 	ReasonProgressDeadlineExceeded = "ProgressDeadlineExceeded"
@@ -242,6 +250,18 @@ func (rs *RevisionStatus) PropagateAutoscalerStatus(ps *autoscalingv1alpha1.PodA
 // resource is not right.
 func ResourceNotOwnedMessage(kind, name string) string {
 	return fmt.Sprintf("There is an existing %s %q that we do not own.", kind, name)
+}
+
+// ResourceFailedCreateMessage constructs the status message if the resource
+// could not be created.
+func ResourceFailedCreateMessage(kind, name string, err error) string {
+	return fmt.Sprintf("Failed to create %s %q: %v", kind, name, err)
+}
+
+// ResourceFailedUpdateMessage constructs the status message if the resource
+// could not be updated.
+func ResourceFailedUpdateMessage(kind, name string, err error) string {
+	return fmt.Sprintf("Failed to update %s %q: %v", kind, name, err)
 }
 
 // ExitCodeReason constructs the status message from an exit code
