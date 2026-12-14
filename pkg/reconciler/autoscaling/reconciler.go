@@ -87,6 +87,18 @@ func (c *Base) ReconcileSKS(ctx context.Context, pa *autoscalingv1alpha1.PodAuto
 	return sks, nil
 }
 
+// MarkSKSNotReady marks the SKSReady condition of the PodAutoscaler as failed if
+// the observed SKS has failed, and as not ready with the given message otherwise.
+func MarkSKSNotReady(pa *autoscalingv1alpha1.PodAutoscaler, sks *nv1alpha1.ServerlessService, message string) {
+	if sks != nil && sks.Status.ObservedGeneration == sks.Generation {
+		if cond := sks.Status.GetCondition(nv1alpha1.ServerlessServiceConditionReady); cond.IsFalse() {
+			pa.Status.MarkSKSFailed(cond.Reason, cond.Message)
+			return
+		}
+	}
+	pa.Status.MarkSKSNotReady(message)
+}
+
 // ReconcileMetric reconciles a metric instance out of the given PodAutoscaler to control metric collection.
 func (c *Base) ReconcileMetric(ctx context.Context, pa *autoscalingv1alpha1.PodAutoscaler, metricSN string) error {
 	desiredMetric := resources.MakeMetric(pa, metricSN, config.FromContext(ctx).Autoscaler)

@@ -97,7 +97,7 @@ func (c *Reconciler) ReconcileKind(ctx context.Context, pa *autoscalingv1alpha1.
 	// Propagate the service name regardless of the status.
 	pa.Status.ServiceName = sks.Status.ServiceName
 	if !sks.IsReady() {
-		pa.Status.MarkSKSNotReady("SKS Services are not ready yet")
+		areconciler.MarkSKSNotReady(pa, sks, "SKS Services are not ready yet")
 	} else {
 		pa.Status.MarkSKSReady()
 		// If a min-scale value has been set, we don't want to mark the scale target

@@ -240,10 +240,21 @@ func (rs *RevisionStatus) PropagateAutoscalerStatus(ps *autoscalingv1alpha1.PodA
 			rs.MarkResourcesAvailableFalse(ReasonProgressDeadlineExceeded,
 				"Initial scale was never achieved")
 		}
+		if !resUnavailable && isTerminalAutoscalerReason(cond.Reason) {
+			rs.MarkResourcesAvailableFalse(cond.Reason, cond.Message)
+		}
 		rs.MarkActiveFalse(cond.Reason, cond.Message)
 	case corev1.ConditionTrue:
 		rs.MarkActiveTrue()
 	}
+}
+
+func isTerminalAutoscalerReason(reason string) bool {
+	switch reason {
+	case autoscalingv1alpha1.ReasonFailedCreate, autoscalingv1alpha1.ReasonFailedUpdate, autoscalingv1alpha1.ReasonNotOwned:
+		return true
+	}
+	return false
 }
 
 // ResourceNotOwnedMessage constructs the status message if ownership on the
