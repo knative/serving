@@ -182,6 +182,21 @@ func TestControllerConfiguration(t *testing.T) {
 			digestResolutionTimeoutKey: "60s",
 		},
 	}, {
+		name: "controller configuration good digest resolution deadline",
+		wantConfig: &Config{
+			RegistriesSkippingTagResolving: sets.New("kind.local", "ko.local", "dev.local"),
+			DigestResolutionTimeout:        digestResolutionTimeoutDefault,
+			DigestResolutionDeadline:       5 * time.Minute,
+			QueueSidecarImage:              defaultSidecarImage,
+			QueueSidecarCPURequest:         &QueueSidecarCPURequestDefault,
+			ProgressDeadline:               ProgressDeadlineDefault,
+			DefaultAffinityType:            defaultAffinityTypeValue,
+		},
+		data: map[string]string{
+			QueueSidecarImageKey:        defaultSidecarImage,
+			digestResolutionDeadlineKey: "5m",
+		},
+	}, {
 		name: "controller configuration with registries",
 		wantConfig: &Config{
 			RegistriesSkippingTagResolving: sets.New("ko.local", "ko.dev"),
@@ -229,6 +244,13 @@ func TestControllerConfiguration(t *testing.T) {
 		data: map[string]string{
 			QueueSidecarImageKey:       defaultSidecarImage,
 			digestResolutionTimeoutKey: "-1s",
+		},
+	}, {
+		name:    "controller configuration invalid digest resolution deadline",
+		wantErr: true,
+		data: map[string]string{
+			QueueSidecarImageKey:        defaultSidecarImage,
+			digestResolutionDeadlineKey: "-1s",
 		},
 	}, {
 		name:    "controller configuration invalid progress deadline",

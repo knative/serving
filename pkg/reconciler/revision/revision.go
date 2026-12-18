@@ -18,6 +18,7 @@ package revision
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"time"
 
@@ -87,11 +88,23 @@ func (c *Reconciler) reconcileDigest(ctx context.Context, rev *v1.Revision) (boo
 		return true, nil
 	}
 
+	cfgs := config.FromContext(ctx)
+	deadline := cfgs.Deployment.DigestResolutionDeadline
+
+	// Digest resolution already failed past the deadline. This is read from the
+	// Revision status rather than the resolver's in-memory cache, so that the
+	// registry is not queried again after a controller restart. If the deadline
+	// has since been raised or disabled, resolution is retried.
+	if cond := rev.Status.GetCondition(v1.RevisionConditionContainerHealthy); cond != nil &&
+		cond.Reason == v1.ReasonResolvingDigestsDeadlineExceeded &&
+		deadline > 0 && digestResolutionDeadlineExceeded(rev, deadline) {
+		return false, nil
+	}
+
 	imagePullSecrets := make([]string, 0, len(rev.Spec.ImagePullSecrets))
 	for _, s := range rev.Spec.ImagePullSecrets {
 		imagePullSecrets = append(imagePullSecrets, s.Name)
 	}
-	cfgs := config.FromContext(ctx)
 	opt := k8schain.Options{
 		Namespace:          rev.Namespace,
 		ServiceAccountName: rev.Spec.ServiceAccountName,
@@ -104,6 +117,14 @@ func (c *Reconciler) reconcileDigest(ctx context.Context, rev *v1.Revision) (boo
 		// Clear the resolver so we can retry the digest resolution rather than
 		// being stuck with this error.
 		c.resolver.Clear(types.NamespacedName{Namespace: rev.Namespace, Name: rev.Name})
+		// Record when resolution started, if this is the first attempt. Later calls
+		// keep the original transition time.
+		rev.Status.MarkResourcesAvailableUnknown(v1.ReasonResolvingDigests, "")
+		if deadline > 0 && digestResolutionDeadlineExceeded(rev, deadline) {
+			rev.Status.MarkContainerHealthyFalse(v1.ReasonResolvingDigestsDeadlineExceeded,
+				fmt.Sprintf("Image digests were not resolved within %v: %v", deadline, err))
+			return false, nil
+		}
 		rev.Status.MarkContainerHealthyFalse(v1.ReasonContainerMissing, err.Error())
 		return true, err
 	}
@@ -115,7 +136,20 @@ func (c *Reconciler) reconcileDigest(ctx context.Context, rev *v1.Revision) (boo
 	}
 
 	// No digest yet, wait for re-enqueue when resolution is done.
+	rev.Status.MarkResourcesAvailableUnknown(v1.ReasonResolvingDigests, "")
 	return false, nil
+}
+
+// digestResolutionDeadlineExceeded reports whether digest resolution for the revision
+// started more than deadline ago. The start time is the transition time of the
+// ResourcesAvailable condition with reason ResolvingDigests, which is set on the first
+// resolution attempt and kept in the Revision status across retries and restarts.
+func digestResolutionDeadlineExceeded(rev *v1.Revision, deadline time.Duration) bool {
+	cond := rev.Status.GetCondition(v1.RevisionConditionResourcesAvailable)
+	if cond == nil || !cond.IsUnknown() || cond.Reason != v1.ReasonResolvingDigests {
+		return false
+	}
+	return time.Since(cond.LastTransitionTime.Inner.Time) >= deadline
 }
 
 // ReconcileKind implements Interface.ReconcileKind.
@@ -131,8 +165,6 @@ func (c *Reconciler) ReconcileKind(ctx context.Context, rev *v1.Revision) pkgrec
 		return err
 	}
 	if !reconciled {
-		// Digest not resolved yet, wait for background resolution to re-enqueue the revision.
-		rev.Status.MarkResourcesAvailableUnknown(v1.ReasonResolvingDigests, "")
 		return nil
 	}
 

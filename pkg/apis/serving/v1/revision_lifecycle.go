@@ -38,6 +38,11 @@ const (
 	// as unknown if the digests for the container images are being resolved.
 	ReasonResolvingDigests = "ResolvingDigests"
 
+	// ReasonResolvingDigestsDeadlineExceeded defines the reason for marking revision
+	// container health status as false if the digests for the container images could
+	// not be resolved within the configured deadline.
+	ReasonResolvingDigestsDeadlineExceeded = "ResolvingDigestsDeadlineExceeded"
+
 	// ReasonDeploying defines the reason for marking revision availability status as
 	// unknown if the revision is still deploying.
 	ReasonDeploying = "Deploying"
