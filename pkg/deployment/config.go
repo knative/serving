@@ -56,6 +56,10 @@ const (
 	// digestResolutionTimeoutDefault is the default digest resolution timeout.
 	digestResolutionTimeoutDefault = 10 * time.Second
 
+	// digestResolutionDeadlineKey is the key to configure how long digest
+	// resolution is retried before the revision is marked as failed.
+	digestResolutionDeadlineKey = "digest-resolution-deadline"
+
 	// registriesSkippingTagResolvingKey is the config map key for the set of registries
 	// (e.g. ko.local) where tags should not be resolved to digests.
 	registriesSkippingTagResolvingKey = "registries-skipping-tag-resolving"
@@ -185,6 +189,7 @@ func NewConfigFromMap(configMap map[string]string) (*Config, error) {
 		cm.AsString(QueueSidecarImageKey, &nc.QueueSidecarImage),
 		cm.AsDuration(ProgressDeadlineKey, &nc.ProgressDeadline),
 		cm.AsDuration(digestResolutionTimeoutKey, &nc.DigestResolutionTimeout),
+		cm.AsDuration(digestResolutionDeadlineKey, &nc.DigestResolutionDeadline),
 		cm.AsStringSet(registriesSkippingTagResolvingKey, &nc.RegistriesSkippingTagResolving),
 
 		cm.AsQuantity(queueSidecarCPURequestKey, &nc.QueueSidecarCPURequest),
@@ -220,6 +225,10 @@ func NewConfigFromMap(configMap map[string]string) (*Config, error) {
 
 	if nc.DigestResolutionTimeout <= 0 {
 		return nil, fmt.Errorf("digest-resolution-timeout cannot be a non-positive duration, was %v", nc.DigestResolutionTimeout)
+	}
+
+	if nc.DigestResolutionDeadline < 0 {
+		return nil, fmt.Errorf("digest-resolution-deadline cannot be a negative duration, was %v", nc.DigestResolutionDeadline)
 	}
 
 	if affinity, ok := configMap[defaultAffinityTypeKey]; ok {
@@ -271,8 +280,14 @@ type Config struct {
 	// Repositories for which tag to digest resolving should be skipped.
 	RegistriesSkippingTagResolving sets.Set[string]
 
-	// DigestResolutionTimeout is the maximum time allowed for image digest resolution.
+	// DigestResolutionTimeout is the maximum time allowed for a single attempt
+	// at resolving image digests.
 	DigestResolutionTimeout time.Duration
+
+	// DigestResolutionDeadline is the maximum time, measured from the revision's
+	// creation, that failed digest resolution is retried before the revision is
+	// marked as failed. Zero disables the deadline.
+	DigestResolutionDeadline time.Duration
 
 	// ProgressDeadline is the time in seconds we wait for the deployment to
 	// be ready before considering it failed.
