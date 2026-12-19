@@ -67,6 +67,22 @@ func TestRevisionDefaulting(t *testing.T) {
 			},
 		},
 	}, {
+		name: "negative optional timeout defaults are ignored",
+		in:   &Revision{},
+		wc: configMapsToContext(logger, nil, corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{Name: config.DefaultsConfigName},
+			Data: map[string]string{
+				"revision-idle-timeout-seconds":           "-1",
+				"revision-response-start-timeout-seconds": "-2",
+			},
+		}),
+		want: &Revision{
+			Spec: RevisionSpec{
+				TimeoutSeconds:       ptr.Int64(config.DefaultRevisionTimeoutSeconds),
+				ContainerConcurrency: ptr.Int64(config.DefaultContainerConcurrency),
+			},
+		},
+	}, {
 		name: "with context",
 		in:   &Revision{Spec: RevisionSpec{PodSpec: corev1.PodSpec{Containers: []corev1.Container{{}}}}},
 		wc: configMapsToContext(logger, nil, corev1.ConfigMap{
