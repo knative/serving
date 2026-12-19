@@ -31,6 +31,20 @@ import (
 	"knative.dev/serving/pkg/autoscaler/config/autoscalerconfig"
 )
 
+const (
+	// ReasonNotOwned is the reason set on a PodAutoscaler condition if a resource
+	// it depends on exists but is not owned by it.
+	ReasonNotOwned = "NotOwned"
+
+	// ReasonFailedCreate is the reason set on a PodAutoscaler condition if a resource
+	// it depends on could not be created.
+	ReasonFailedCreate = "FailedCreate"
+
+	// ReasonFailedUpdate is the reason set on a PodAutoscaler condition if a resource
+	// it depends on could not be updated.
+	ReasonFailedUpdate = "FailedUpdate"
+)
+
 var podCondSet = apis.NewLivingConditionSet(
 	PodAutoscalerConditionActive,
 	PodAutoscalerConditionScaleTargetInitialized,
@@ -225,6 +239,12 @@ func (pas *PodAutoscalerStatus) MarkSKSNotReady(mes string) {
 	podCondSet.Manage(pas).MarkUnknown(PodAutoscalerConditionSKSReady, "NotReady", "%s", mes)
 }
 
+// MarkSKSFailed marks the PA condition that denotes SKS is ready as false
+// to reflect that the SKS cannot become ready without user action.
+func (pas *PodAutoscalerStatus) MarkSKSFailed(reason, message string) {
+	podCondSet.Manage(pas).MarkFalse(PodAutoscalerConditionSKSReady, reason, "%s", message)
+}
+
 // GetCondition gets the condition `t`.
 func (pas *PodAutoscalerStatus) GetCondition(t apis.ConditionType) *apis.Condition {
 	return podCondSet.Manage(pas).GetCondition(t)
@@ -253,15 +273,22 @@ func (pas *PodAutoscalerStatus) MarkInactive(reason, message string) {
 // MarkResourceNotOwned changes the "Active" condition to false to reflect that the
 // resource of the given kind and name has already been created, and we do not own it.
 func (pas *PodAutoscalerStatus) MarkResourceNotOwned(kind, name string) {
-	pas.MarkInactive("NotOwned",
+	pas.MarkInactive(ReasonNotOwned,
 		fmt.Sprintf("There is an existing %s %q that we do not own.", kind, name))
 }
 
 // MarkResourceFailedCreation changes the "Active" condition to false to reflect that a
 // critical resource of the given kind and name was unable to be created.
 func (pas *PodAutoscalerStatus) MarkResourceFailedCreation(kind, name string) {
-	pas.MarkInactive("FailedCreate",
+	pas.MarkInactive(ReasonFailedCreate,
 		fmt.Sprintf("Failed to create %s %q.", kind, name))
+}
+
+// MarkResourceFailedUpdate changes the "Active" condition to false to reflect that a
+// critical resource of the given kind and name was unable to be updated.
+func (pas *PodAutoscalerStatus) MarkResourceFailedUpdate(kind, name string) {
+	pas.MarkInactive(ReasonFailedUpdate,
+		fmt.Sprintf("Failed to update %s %q.", kind, name))
 }
 
 // InactiveFor returns the time PA spent being inactive.

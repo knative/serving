@@ -372,6 +372,19 @@ func TestRevisionNotOwnedByStandaloneConfigFlow(t *testing.T) {
 	apistest.CheckConditionFailed(r, RouteConditionReady, t)
 }
 
+func TestIngressFailedFlow(t *testing.T) {
+	r := &RouteStatus{}
+	r.InitializeConditions()
+
+	r.MarkIngressFailed(ReasonFailedCreate, "ingress rejected")
+	apistest.CheckConditionFailed(r, RouteConditionIngressReady, t)
+	apistest.CheckConditionOngoing(r, RouteConditionAllTrafficAssigned, t)
+	apistest.CheckConditionFailed(r, RouteConditionReady, t)
+	if got := r.GetCondition(RouteConditionIngressReady); got.Reason != ReasonFailedCreate || got.Message != "ingress rejected" {
+		t.Errorf("IngressReady = %s: %s, want %s: %s", got.Reason, got.Message, ReasonFailedCreate, "ingress rejected")
+	}
+}
+
 func TestIngressFailureRecovery(t *testing.T) {
 	r := &RouteStatus{}
 	r.InitializeConditions()

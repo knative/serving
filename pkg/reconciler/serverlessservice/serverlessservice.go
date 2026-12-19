@@ -41,7 +41,9 @@ import (
 	"knative.dev/pkg/logging"
 	pkgreconciler "knative.dev/pkg/reconciler"
 	"knative.dev/pkg/system"
+	v1 "knative.dev/serving/pkg/apis/serving/v1"
 	"knative.dev/serving/pkg/networking"
+	servingreconciler "knative.dev/serving/pkg/reconciler"
 	"knative.dev/serving/pkg/reconciler/serverlessservice/resources"
 	"knative.dev/serving/pkg/reconciler/serverlessservice/resources/names"
 	presources "knative.dev/serving/pkg/resources"
@@ -100,6 +102,7 @@ func (r *reconciler) reconcilePublicService(ctx context.Context, sks *netv1alpha
 		srv = resources.MakePublicService(sks)
 		_, err := r.kubeclient.CoreV1().Services(sks.Namespace).Create(ctx, srv, metav1.CreateOptions{})
 		if err != nil {
+			markFailedOnTerminalError(sks, err, v1.ReasonFailedCreate, v1.ResourceFailedCreateMessage("Service", sn, err))
 			return fmt.Errorf("failed to create public K8s Service: %w", err)
 		}
 		logger.Info("Created public K8s service: ", sn)
@@ -117,6 +120,7 @@ func (r *reconciler) reconcilePublicService(ctx context.Context, sks *netv1alpha
 		if !equality.Semantic.DeepEqual(want.Spec, srv.Spec) {
 			logger.Info("Public K8s Service changed; reconciling: ", sn, cmp.Diff(want.Spec, srv.Spec))
 			if _, err = r.kubeclient.CoreV1().Services(sks.Namespace).Update(ctx, want, metav1.UpdateOptions{}); err != nil {
+				markFailedOnTerminalError(sks, err, v1.ReasonFailedUpdate, v1.ResourceFailedUpdateMessage("Service", sn, err))
 				return fmt.Errorf("failed to update public K8s Service: %w", err)
 			}
 		}
@@ -265,6 +269,7 @@ func (r *reconciler) reconcilePublicEndpoints(ctx context.Context, sks *netv1alp
 		dlogger.Info("Public endpoints object does not exist; creating.")
 		sks.Status.MarkEndpointsNotReady("CreatingPublicEndpoints")
 		if _, err = r.kubeclient.CoreV1().Endpoints(sks.Namespace).Create(ctx, resources.MakePublicEndpoints(sks, srcEps), metav1.CreateOptions{}); err != nil {
+			markFailedOnTerminalError(sks, err, v1.ReasonFailedCreate, v1.ResourceFailedCreateMessage("Endpoints", sn, err))
 			return fmt.Errorf("failed to create public K8s Endpoints: %w", err)
 		}
 		dlogger.Info("Created K8s Endpoints: " + sn)
@@ -280,6 +285,7 @@ func (r *reconciler) reconcilePublicEndpoints(ctx context.Context, sks *netv1alp
 			want.Subsets = wantSubsets
 			logger.Info("Public K8s Endpoints changed; reconciling: ", sn)
 			if _, err = r.kubeclient.CoreV1().Endpoints(sks.Namespace).Update(ctx, want, metav1.UpdateOptions{}); err != nil {
+				markFailedOnTerminalError(sks, err, v1.ReasonFailedUpdate, v1.ResourceFailedUpdateMessage("Endpoints", sn, err))
 				return fmt.Errorf("failed to update public K8s Endpoints: %w", err)
 			}
 		}
@@ -318,6 +324,7 @@ func (r *reconciler) reconcilePrivateService(ctx context.Context, sks *netv1alph
 		svc = resources.MakePrivateService(sks, selector)
 		svc, err = r.kubeclient.CoreV1().Services(sks.Namespace).Create(ctx, svc, metav1.CreateOptions{})
 		if err != nil {
+			markFailedOnTerminalError(sks, err, v1.ReasonFailedCreate, v1.ResourceFailedCreateMessage("Service", sn, err))
 			return fmt.Errorf("failed to create private K8s Service: %w", err)
 		}
 		logger.Info("Created private K8s service: ", svc.Name)
@@ -339,6 +346,7 @@ func (r *reconciler) reconcilePrivateService(ctx context.Context, sks *netv1alph
 			sks.Status.MarkEndpointsNotReady("UpdatingPrivateService")
 			logger.Info("Reconciling a changed private K8s Service  ", svc.Name)
 			if _, err = r.kubeclient.CoreV1().Services(sks.Namespace).Update(ctx, want, metav1.UpdateOptions{}); err != nil {
+				markFailedOnTerminalError(sks, err, v1.ReasonFailedUpdate, v1.ResourceFailedUpdateMessage("Service", sn, err))
 				return fmt.Errorf("failed to update private K8s Service: %w", err)
 			}
 		}
@@ -347,6 +355,13 @@ func (r *reconciler) reconcilePrivateService(ctx context.Context, sks *netv1alph
 	sks.Status.PrivateServiceName = svc.Name
 	logger.Debug("Done reconciling private K8s service: ", svc.Name)
 	return nil
+}
+
+func markFailedOnTerminalError(sks *netv1alpha1.ServerlessService, err error, reason, message string) {
+	if servingreconciler.IsTerminalAPIError(err) {
+		sks.GetConditionSet().Manage(&sks.Status).MarkFalse(
+			netv1alpha1.ServerlessServiceConditionEndspointsPopulated, reason, "%s", message)
+	}
 }
 
 func (r *reconciler) getSelector(sks *netv1alpha1.ServerlessService) (map[string]string, error) {

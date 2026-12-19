@@ -654,6 +654,35 @@ func TestMarkResourceFailedCreation(t *testing.T) {
 	}
 }
 
+func TestMarkResourceFailedUpdate(t *testing.T) {
+	pa := &PodAutoscalerStatus{}
+	pa.MarkResourceFailedUpdate("HorizontalPodAutoscaler", "foo")
+	apistest.CheckConditionFailed(pa, PodAutoscalerConditionActive, t)
+
+	active := pa.GetCondition(PodAutoscalerConditionActive)
+	if want := `Failed to update HorizontalPodAutoscaler "foo".`; active.Reason != ReasonFailedUpdate || active.Message != want {
+		t.Errorf("Active condition = %s: %s, want %s: %s", active.Reason, active.Message, ReasonFailedUpdate, want)
+	}
+}
+
+func TestMarkSKSFailed(t *testing.T) {
+	const wantMessage = `Failed to create ServerlessService "foo": denied`
+	pa := &PodAutoscalerStatus{}
+	pa.InitializeConditions()
+	pa.MarkSKSFailed(ReasonFailedCreate, wantMessage)
+
+	apistest.CheckConditionFailed(pa, PodAutoscalerConditionSKSReady, t)
+	apistest.CheckConditionFailed(pa, PodAutoscalerConditionReady, t)
+	apistest.CheckConditionOngoing(pa, PodAutoscalerConditionActive, t)
+
+	for _, ct := range []apis.ConditionType{PodAutoscalerConditionSKSReady, PodAutoscalerConditionReady} {
+		cond := pa.GetCondition(ct)
+		if cond.Reason != ReasonFailedCreate || cond.Message != wantMessage {
+			t.Errorf("%s condition = %s: %s, want %s: %s", ct, cond.Reason, cond.Message, ReasonFailedCreate, wantMessage)
+		}
+	}
+}
+
 func TestClass(t *testing.T) {
 	cases := []struct {
 		name string

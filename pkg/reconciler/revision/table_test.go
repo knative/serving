@@ -190,6 +190,59 @@ func TestReconcile(t *testing.T) {
 			Key: "foo/create-user-deploy-failure",
 		},
 		{
+			Name:    "terminal failure creating pa",
+			WantErr: true,
+			WithReactors: []clientgotesting.ReactionFunc{
+				InduceTerminalFailure("create", "podautoscalers"),
+			},
+			Objects: []runtime.Object{
+				Revision("foo", "create-pa-terminal-failure"),
+			},
+			WantCreates: []runtime.Object{
+				pa("foo", "create-pa-terminal-failure"),
+				deploy(t, "foo", "create-pa-terminal-failure"),
+				image("foo", "create-pa-terminal-failure"),
+			},
+			WantStatusUpdates: []clientgotesting.UpdateActionImpl{{
+				Object: Revision("foo", "create-pa-terminal-failure",
+					WithLogURL, WithInitRevConditions,
+					MarkDeploying("Deploying"), withDefaultContainerStatuses(), WithRevisionObservedGeneration(1),
+					MarkResourcesUnavailable(v1.ReasonFailedCreate,
+						`Failed to create PodAutoscaler "create-pa-terminal-failure": podautoscalers.autoscaling.internal.knative.dev is forbidden: inducing terminal failure for create podautoscalers`)),
+			}},
+			WantEvents: []string{
+				Eventf(corev1.EventTypeWarning, "InternalError",
+					`failed to create PA "create-pa-terminal-failure": podautoscalers.autoscaling.internal.knative.dev is forbidden: inducing terminal failure for create podautoscalers`),
+			},
+			Key: "foo/create-pa-terminal-failure",
+		},
+		{
+			Name:    "terminal failure creating user deployment",
+			WantErr: true,
+			WithReactors: []clientgotesting.ReactionFunc{
+				InduceTerminalFailure("create", "deployments"),
+			},
+			Objects: []runtime.Object{
+				Revision("foo", "create-user-deploy-terminal-failure"),
+				pa("foo", "create-user-deploy-terminal-failure"),
+			},
+			WantCreates: []runtime.Object{
+				deploy(t, "foo", "create-user-deploy-terminal-failure"),
+			},
+			WantStatusUpdates: []clientgotesting.UpdateActionImpl{{
+				Object: Revision("foo", "create-user-deploy-terminal-failure",
+					WithLogURL, WithInitRevConditions,
+					MarkDeploying("Deploying"), withDefaultContainerStatuses(), WithRevisionObservedGeneration(1),
+					MarkResourcesUnavailable(v1.ReasonFailedCreate,
+						`Failed to create Deployment "create-user-deploy-terminal-failure-deployment": deployments.apps is forbidden: inducing terminal failure for create deployments`)),
+			}},
+			WantEvents: []string{
+				Eventf(corev1.EventTypeWarning, "InternalError",
+					`failed to create deployment "create-user-deploy-terminal-failure-deployment": deployments.apps is forbidden: inducing terminal failure for create deployments`),
+			},
+			Key: "foo/create-user-deploy-terminal-failure",
+		},
+		{
 			Name: "stable revision reconciliation",
 			// Test a simple stable reconciliation of an Active Revision.
 			// We feed in a Revision and the resources it controls in a steady
@@ -286,6 +339,36 @@ func TestReconcile(t *testing.T) {
 					`failed to update deployment "failure-update-deploy-deployment": inducing failure for update deployments`),
 			},
 			Key: "foo/failure-update-deploy",
+		},
+		{
+			Name:    "terminal failure updating deployment",
+			WantErr: true,
+			WithReactors: []clientgotesting.ReactionFunc{
+				InduceTerminalFailure("update", "deployments"),
+			},
+			Objects: []runtime.Object{
+				Revision("foo", "terminal-failure-update-deploy",
+					WithLogURL, allUnknownConditions,
+					withDefaultContainerStatuses(), WithRevisionObservedGeneration(1)),
+				pa("foo", "terminal-failure-update-deploy"),
+				deploy(t, "foo", "terminal-failure-update-deploy", changeContainers),
+				image("foo", "terminal-failure-update-deploy"),
+			},
+			WantUpdates: []clientgotesting.UpdateActionImpl{{
+				Object: deploy(t, "foo", "terminal-failure-update-deploy"),
+			}},
+			WantStatusUpdates: []clientgotesting.UpdateActionImpl{{
+				Object: Revision("foo", "terminal-failure-update-deploy",
+					WithLogURL, allUnknownConditions,
+					withDefaultContainerStatuses(), WithRevisionObservedGeneration(1),
+					MarkResourcesUnavailable(v1.ReasonFailedUpdate,
+						`Failed to update Deployment "terminal-failure-update-deploy-deployment": deployments.apps is forbidden: inducing terminal failure for update deployments`)),
+			}},
+			WantEvents: []string{
+				Eventf(corev1.EventTypeWarning, "InternalError",
+					`failed to update deployment "terminal-failure-update-deploy-deployment": deployments.apps is forbidden: inducing terminal failure for update deployments`),
+			},
+			Key: "foo/terminal-failure-update-deploy",
 		},
 		{
 			Name: "deactivated revision is stable",
@@ -514,6 +597,36 @@ func TestReconcile(t *testing.T) {
 				Eventf(corev1.EventTypeWarning, "InternalError", `failed to update PA "fix-mutated-pa-fail": inducing failure for update podautoscalers`),
 			},
 			Key: "foo/fix-mutated-pa-fail",
+		},
+		{
+			Name: "terminal failure fixing mutated pa",
+			Objects: []runtime.Object{
+				Revision("foo", "fix-mutated-pa-terminal-fail",
+					WithLogURL, allUnknownConditions,
+					withDefaultContainerStatuses(), WithRevisionObservedGeneration(1)),
+				pa("foo", "fix-mutated-pa-terminal-fail", WithProtocolType(networking.ProtocolH2C), WithReachabilityUnknown),
+				deploy(t, "foo", "fix-mutated-pa-terminal-fail"),
+				image("foo", "fix-mutated-pa-terminal-fail"),
+			},
+			WantErr: true,
+			WithReactors: []clientgotesting.ReactionFunc{
+				InduceTerminalFailure("update", "podautoscalers"),
+			},
+			WantUpdates: []clientgotesting.UpdateActionImpl{{
+				Object: pa("foo", "fix-mutated-pa-terminal-fail", WithReachabilityUnknown),
+			}},
+			WantStatusUpdates: []clientgotesting.UpdateActionImpl{{
+				Object: Revision("foo", "fix-mutated-pa-terminal-fail",
+					WithLogURL, allUnknownConditions,
+					withDefaultContainerStatuses(), WithRevisionObservedGeneration(1),
+					MarkResourcesUnavailable(v1.ReasonFailedUpdate,
+						`Failed to update PodAutoscaler "fix-mutated-pa-terminal-fail": podautoscalers.autoscaling.internal.knative.dev is forbidden: inducing terminal failure for update podautoscalers`)),
+			}},
+			WantEvents: []string{
+				Eventf(corev1.EventTypeWarning, "InternalError",
+					`failed to update PA "fix-mutated-pa-terminal-fail": podautoscalers.autoscaling.internal.knative.dev is forbidden: inducing terminal failure for update podautoscalers`),
+			},
+			Key: "foo/fix-mutated-pa-terminal-fail",
 		},
 		{
 			Name: "surface deployment timeout",

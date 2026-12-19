@@ -679,6 +679,24 @@ func TestServiceNotOwnedStuff(t *testing.T) {
 	apistest.CheckConditionFailed(svc, ServiceConditionReady, t)
 }
 
+func TestServiceFailedStuff(t *testing.T) {
+	svc := &ServiceStatus{}
+	svc.InitializeConditions()
+
+	svc.MarkRouteFailed(ReasonFailedCreate, "route rejected")
+	apistest.CheckConditionFailed(svc, ServiceConditionRoutesReady, t)
+	apistest.CheckConditionFailed(svc, ServiceConditionReady, t)
+	if got := svc.GetCondition(ServiceConditionRoutesReady); got.Reason != ReasonFailedCreate || got.Message != "route rejected" {
+		t.Errorf("RoutesReady = %s: %s, want %s: %s", got.Reason, got.Message, ReasonFailedCreate, "route rejected")
+	}
+
+	svc.MarkConfigurationFailed(ReasonFailedUpdate, "configuration rejected")
+	apistest.CheckConditionFailed(svc, ServiceConditionConfigurationsReady, t)
+	if got := svc.GetCondition(ServiceConditionConfigurationsReady); got.Reason != ReasonFailedUpdate || got.Message != "configuration rejected" {
+		t.Errorf("ConfigurationsReady = %s: %s, want %s: %s", got.Reason, got.Message, ReasonFailedUpdate, "configuration rejected")
+	}
+}
+
 func TestRouteStatusPropagation(t *testing.T) {
 	svc := &Service{}
 

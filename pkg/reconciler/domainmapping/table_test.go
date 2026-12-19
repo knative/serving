@@ -579,6 +579,36 @@ func TestReconcile(t *testing.T) {
 			Eventf(corev1.EventTypeWarning, "InternalError", `failed to create ClusterDomainClaim: inducing failure for create clusterdomainclaims`),
 		},
 	}, {
+		Name: "first reconcile, domain claim is rejected",
+		Key:  "default/first-reconcile.com",
+		Objects: []runtime.Object{
+			domainMapping("default", "first-reconcile.com", withRef("default", "target")),
+		},
+		SkipNamespaceValidation: true,
+		WithReactors: []clientgotesting.ReactionFunc{
+			InduceTerminalFailure("create", "clusterdomainclaims"),
+		},
+		WantErr: true,
+		WantStatusUpdates: []clientgotesting.UpdateActionImpl{{
+			Object: domainMapping("default", "first-reconcile.com",
+				withRef("default", "target"),
+				withURL("http", "first-reconcile.com"),
+				withAddress("http", "first-reconcile.com"),
+				withInitDomainMappingConditions,
+				withDomainClaimFailed(`Failed to create ClusterDomainClaim "first-reconcile.com": clusterdomainclaims.networking.internal.knative.dev is forbidden: inducing terminal failure for create clusterdomainclaims`),
+			),
+		}},
+		WantCreates: []runtime.Object{
+			resources.MakeDomainClaim(domainMapping("default", "first-reconcile.com", withRef("default", "target"))),
+		},
+		WantPatches: []clientgotesting.PatchActionImpl{
+			patchAddFinalizerAction("default", "first-reconcile.com"),
+		},
+		WantEvents: []string{
+			Eventf(corev1.EventTypeNormal, "FinalizerUpdate", "Updated %q finalizers", "first-reconcile.com"),
+			Eventf(corev1.EventTypeWarning, "InternalError", `failed to create ClusterDomainClaim: clusterdomainclaims.networking.internal.knative.dev is forbidden: inducing terminal failure for create clusterdomainclaims`),
+		},
+	}, {
 		Name: "first reconcile, non-owned domainclaim",
 		Key:  "default/first-reconcile.com",
 		Objects: []runtime.Object{
@@ -861,6 +891,53 @@ func TestReconcile(t *testing.T) {
 			Eventf(corev1.EventTypeWarning, "InternalError", "failed to create Ingress: inducing failure for create ingresses"),
 		},
 	}, {
+		Name: "ingress creation is rejected",
+		Key:  "default/cantcreate.this",
+		WithReactors: []clientgotesting.ReactionFunc{
+			InduceTerminalFailure("create", "ingresses"),
+		},
+		Objects: []runtime.Object{
+			addressableMapping("default", "cantcreate", "cantcreate.default.svc.cluster.local", ""),
+			domainMapping("default", "cantcreate.this",
+				withRef("default", "cantcreate"),
+				withURL("http", "cantcreate.this"),
+				withAddress("http", "cantcreate.this"),
+				withInitDomainMappingConditions,
+				withTLSNotEnabled,
+				withDomainClaimed,
+				withReferenceResolved,
+				withGeneration(1),
+			),
+			resources.MakeDomainClaim(domainMapping("default", "cantcreate.this", withRef("default", "target"))),
+		},
+		WantErr: true,
+		WantCreates: []runtime.Object{
+			ingress(domainMapping("default", "cantcreate.this", withRef("default", "cantcreate")), "the-ingress-class"),
+		},
+		WantStatusUpdates: []clientgotesting.UpdateActionImpl{{
+			Object: domainMapping("default", "cantcreate.this",
+				withRef("default", "cantcreate"),
+				withURL("http", "cantcreate.this"),
+				withAddress("http", "cantcreate.this"),
+				withInitDomainMappingConditions,
+				withTLSNotEnabled,
+				withDomainClaimed,
+				withReferenceResolved,
+				withIngressNotConfigured,
+				withGeneration(1),
+				withObservedGeneration,
+				withIngressFailed(servingv1.ReasonFailedCreate, `Failed to create Ingress "cantcreate.this": ingresses.networking.internal.knative.dev is forbidden: inducing terminal failure for create ingresses`),
+			),
+		}},
+		WantPatches: []clientgotesting.PatchActionImpl{
+			patchAddFinalizerAction("default", "cantcreate.this"),
+		},
+		WantEvents: []string{
+			Eventf(corev1.EventTypeNormal, "FinalizerUpdate", "Updated %q finalizers", "cantcreate.this"),
+			Eventf(corev1.EventTypeWarning, "CreationFailed", "Failed to create Ingress: ingresses.networking.internal.knative.dev is forbidden: inducing terminal failure for create ingresses"),
+			Eventf(corev1.EventTypeWarning, "InternalError", "failed to create Ingress: ingresses.networking.internal.knative.dev is forbidden: inducing terminal failure for create ingresses"),
+		},
+	}, {
 		Name: "fail ingress update",
 		Key:  "default/cantupdate.this",
 		WithReactors: []clientgotesting.ReactionFunc{
@@ -906,6 +983,53 @@ func TestReconcile(t *testing.T) {
 		WantEvents: []string{
 			Eventf(corev1.EventTypeNormal, "FinalizerUpdate", "Updated %q finalizers", "cantupdate.this"),
 			Eventf(corev1.EventTypeWarning, "InternalError", "failed to update Ingress: inducing failure for update ingresses"),
+		},
+	}, {
+		Name: "ingress update is rejected",
+		Key:  "default/cantupdate.this",
+		WithReactors: []clientgotesting.ReactionFunc{
+			InduceTerminalFailure("update", "ingresses"),
+		},
+		Objects: []runtime.Object{
+			addressableMapping("default", "cantupdate", "cantupdate.default.svc.cluster.local", ""),
+			domainMapping("default", "cantupdate.this",
+				withRef("default", "cantupdate"),
+				withURL("http", "cantupdate.this"),
+				withAddress("http", "cantupdate.this"),
+				withInitDomainMappingConditions,
+				withTLSNotEnabled,
+				withDomainClaimed,
+				withReferenceResolved,
+				withGeneration(1),
+			),
+			ingress(domainMapping("default", "cantupdate.this", withRef("default", "previous-value")), "the-ingress-class"),
+			resources.MakeDomainClaim(domainMapping("default", "cantupdate.this", withRef("default", "target"))),
+		},
+		WantErr: true,
+		WantUpdates: []clientgotesting.UpdateActionImpl{{
+			Object: ingress(domainMapping("default", "cantupdate.this", withRef("default", "cantupdate")), "the-ingress-class"),
+		}},
+		WantStatusUpdates: []clientgotesting.UpdateActionImpl{{
+			Object: domainMapping("default", "cantupdate.this",
+				withRef("default", "cantupdate"),
+				withURL("http", "cantupdate.this"),
+				withAddress("http", "cantupdate.this"),
+				withInitDomainMappingConditions,
+				withTLSNotEnabled,
+				withDomainClaimed,
+				withReferenceResolved,
+				withIngressNotConfigured,
+				withGeneration(1),
+				withObservedGeneration,
+				withIngressFailed(servingv1.ReasonFailedUpdate, `Failed to update Ingress "cantupdate.this": ingresses.networking.internal.knative.dev is forbidden: inducing terminal failure for update ingresses`),
+			),
+		}},
+		WantPatches: []clientgotesting.PatchActionImpl{
+			patchAddFinalizerAction("default", "cantupdate.this"),
+		},
+		WantEvents: []string{
+			Eventf(corev1.EventTypeNormal, "FinalizerUpdate", "Updated %q finalizers", "cantupdate.this"),
+			Eventf(corev1.EventTypeWarning, "InternalError", "failed to update Ingress: ingresses.networking.internal.knative.dev is forbidden: inducing terminal failure for update ingresses"),
 		},
 	}, {
 		Name: "overridden external scheme",
@@ -1663,6 +1787,18 @@ func withAddress(scheme, host string) domainMappingOption {
 			Scheme: scheme,
 			Host:   host,
 		}}
+	}
+}
+
+func withIngressFailed(reason, message string) domainMappingOption {
+	return func(dm *v1beta1.DomainMapping) {
+		dm.Status.MarkIngressFailed(reason, message)
+	}
+}
+
+func withDomainClaimFailed(message string) domainMappingOption {
+	return func(dm *v1beta1.DomainMapping) {
+		dm.Status.MarkDomainClaimFailed(message)
 	}
 }
 

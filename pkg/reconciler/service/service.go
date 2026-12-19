@@ -37,6 +37,7 @@ import (
 	"knative.dev/serving/pkg/apis/serving"
 	v1 "knative.dev/serving/pkg/apis/serving/v1"
 	listers "knative.dev/serving/pkg/client/listers/serving/v1"
+	"knative.dev/serving/pkg/reconciler"
 	configresources "knative.dev/serving/pkg/reconciler/configuration/resources"
 	"knative.dev/serving/pkg/reconciler/service/resources"
 	resourcenames "knative.dev/serving/pkg/reconciler/service/resources/names"
@@ -133,6 +134,9 @@ func (c *Reconciler) Config(ctx context.Context, service *v1.Service) (*v1.Confi
 	if apierrs.IsNotFound(err) {
 		config, err = c.createConfiguration(ctx, service)
 		if err != nil {
+			if reconciler.IsTerminalAPIError(err) {
+				service.Status.MarkConfigurationFailed(v1.ReasonFailedCreate, v1.ResourceFailedCreateMessage("Configuration", configName, err))
+			}
 			recorder.Eventf(service, corev1.EventTypeWarning, "CreationFailed", "Failed to create Configuration %q: %v", configName, err)
 			return nil, fmt.Errorf("failed to create Configuration: %w", err)
 		}
@@ -144,6 +148,9 @@ func (c *Reconciler) Config(ctx context.Context, service *v1.Service) (*v1.Confi
 		service.Status.MarkConfigurationNotOwned(configName)
 		return nil, fmt.Errorf("service: %q does not own configuration: %q", service.Name, configName)
 	} else if config, err = c.reconcileConfiguration(ctx, service, config); err != nil {
+		if reconciler.IsTerminalAPIError(err) {
+			service.Status.MarkConfigurationFailed(v1.ReasonFailedUpdate, v1.ResourceFailedUpdateMessage("Configuration", configName, err))
+		}
 		return nil, fmt.Errorf("failed to reconcile Configuration: %w", err)
 	}
 	return config, nil
@@ -156,6 +163,9 @@ func (c *Reconciler) route(ctx context.Context, service *v1.Service) (*v1.Route,
 	if apierrs.IsNotFound(err) {
 		route, err = c.createRoute(ctx, service)
 		if err != nil {
+			if reconciler.IsTerminalAPIError(err) {
+				service.Status.MarkRouteFailed(v1.ReasonFailedCreate, v1.ResourceFailedCreateMessage("Route", routeName, err))
+			}
 			recorder.Eventf(service, corev1.EventTypeWarning, "CreationFailed", "Failed to create Route %q: %v", routeName, err)
 			return nil, fmt.Errorf("failed to create Route: %w", err)
 		}
@@ -167,6 +177,9 @@ func (c *Reconciler) route(ctx context.Context, service *v1.Service) (*v1.Route,
 		service.Status.MarkRouteNotOwned(routeName)
 		return nil, fmt.Errorf("service: %q does not own route: %q", service.Name, routeName)
 	} else if route, err = c.reconcileRoute(ctx, service, route); err != nil {
+		if reconciler.IsTerminalAPIError(err) {
+			service.Status.MarkRouteFailed(v1.ReasonFailedUpdate, v1.ResourceFailedUpdateMessage("Route", routeName, err))
+		}
 		return nil, fmt.Errorf("failed to reconcile Route: %w", err)
 	}
 	return route, nil
