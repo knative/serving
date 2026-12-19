@@ -1886,3 +1886,132 @@ func TestProbePodIPs(t *testing.T) {
 		})
 	}
 }
+
+func TestUpdateNetworkConfigLiveReload(t *testing.T) {
+	ctx, cancel, _ := rtesting.SetupFakeContextWithCancel(t)
+
+	ei := fakeendpointsinformer.Get(ctx)
+	eps := ep(testRevision, 1234, "http", "128.0.0.1")
+	fakekubeclient.Get(ctx).CoreV1().Endpoints(testNamespace).Create(ctx, eps, metav1.CreateOptions{})
+	waitInformers, err := rtesting.RunAndSyncInformers(ctx, ei.Informer())
+	if err != nil {
+		t.Fatal("Failed to start informers:", err)
+	}
+
+	revID := types.NamespacedName{Namespace: testNamespace, Name: testRevision}
+	rev := revisionCC1(revID, pkgnet.ProtocolHTTP1)
+	fakeservingclient.Get(ctx).ServingV1().Revisions(testNamespace).Create(ctx, rev, metav1.CreateOptions{})
+	fakerevisioninformer.Get(ctx).Informer().GetIndexer().Add(rev)
+
+	svc := privateSKSService(revID, "129.0.0.1", []corev1.ServicePort{{Name: "http", Port: 1234}})
+	fakekubeclient.Get(ctx).CoreV1().Services(testNamespace).Create(ctx, svc, metav1.CreateOptions{})
+	fakeserviceinformer.Get(ctx).Informer().GetIndexer().Add(svc)
+
+	fakeRT := activatortest.FakeRoundTripper{}
+	rbm := newRevisionBackendsManagerWithProbeFrequency(
+		ctx,
+		pkgnetwork.RoundTripperFunc(fakeRT.RT),
+		false, /*usePassthroughLb*/
+		netcfg.MeshCompatibilityModeEnabled,
+		probeFreq,
+	)
+	defer func() {
+		cancel()
+		waitInformers()
+		waitForRevisionBackendManager(t, rbm)
+	}()
+
+	ei.Informer().GetIndexer().Add(eps)
+
+	select {
+	case u := <-rbm.updates():
+		if u.ClusterIPDest != "129.0.0.1:1234" {
+			t.Fatalf("initial ClusterIPDest = %q, want 129.0.0.1:1234", u.ClusterIPDest)
+		}
+	case <-time.After(updateTimeout):
+		t.Fatal("timed out waiting for initial ClusterIP update")
+	}
+
+	// Dynamically switch mesh mode from enabled (ClusterIP) to disabled (direct Pod IP) without restart.
+	rbm.updateNetworkConfig(true /*usePassthroughLb*/, netcfg.MeshCompatibilityModeDisabled)
+
+	select {
+	case u := <-rbm.updates():
+		if u.ClusterIPDest != "" || !u.Dests.Equal(sets.New("128.0.0.1:1234")) {
+			t.Fatalf("updated dests = %+v, want direct pod IP 128.0.0.1:1234", u)
+		}
+	case <-time.After(updateTimeout):
+		t.Fatal("timed out waiting for direct Pod IP update after live config reload")
+	}
+}
+
+func TestUpdateNetworkConfigInvalidatesStaleClusterIPOnFailedPodProbes(t *testing.T) {
+	ctx, cancel, _ := rtesting.SetupFakeContextWithCancel(t)
+
+	ei := fakeendpointsinformer.Get(ctx)
+	eps := ep(testRevision, 1234, "http", "128.0.0.1")
+	fakekubeclient.Get(ctx).CoreV1().Endpoints(testNamespace).Create(ctx, eps, metav1.CreateOptions{})
+	waitInformers, err := rtesting.RunAndSyncInformers(ctx, ei.Informer())
+	if err != nil {
+		t.Fatal("Failed to start informers:", err)
+	}
+
+	revID := types.NamespacedName{Namespace: testNamespace, Name: testRevision}
+	rev := revisionCC1(revID, pkgnet.ProtocolHTTP1)
+	fakeservingclient.Get(ctx).ServingV1().Revisions(testNamespace).Create(ctx, rev, metav1.CreateOptions{})
+	fakerevisioninformer.Get(ctx).Informer().GetIndexer().Add(rev)
+
+	svc := privateSKSService(revID, "129.0.0.1", []corev1.ServicePort{{Name: "http", Port: 1234}})
+	fakekubeclient.Get(ctx).CoreV1().Services(testNamespace).Create(ctx, svc, metav1.CreateOptions{})
+	fakeserviceinformer.Get(ctx).Informer().GetIndexer().Add(svc)
+
+	fakeRT := activatortest.FakeRoundTripper{
+		ProbeHostResponses: map[string][]activatortest.FakeResponse{
+			"128.0.0.1:1234": {
+				{Code: http.StatusServiceUnavailable},
+				{Code: http.StatusServiceUnavailable},
+				{Code: http.StatusServiceUnavailable},
+			},
+		},
+	}
+	rbm := newRevisionBackendsManagerWithProbeFrequency(
+		ctx,
+		pkgnetwork.RoundTripperFunc(fakeRT.RT),
+		false, /*usePassthroughLb*/
+		netcfg.MeshCompatibilityModeAuto,
+		probeFreq,
+	)
+	defer func() {
+		cancel()
+		waitInformers()
+		waitForRevisionBackendManager(t, rbm)
+	}()
+
+	// Use non-ready endpoint so auto mode actually probes 128.0.0.1:1234 instead of trusting ready shortcut.
+	notReadyEps := eps.DeepCopy()
+	notReadyEps.Subsets[0].NotReadyAddresses = notReadyEps.Subsets[0].Addresses
+	notReadyEps.Subsets[0].Addresses = nil
+	ei.Informer().GetIndexer().Add(notReadyEps)
+
+	select {
+	case u := <-rbm.updates():
+		if u.ClusterIPDest != "129.0.0.1:1234" {
+			t.Fatalf("initial ClusterIPDest = %q, want 129.0.0.1:1234", u.ClusterIPDest)
+		}
+	case <-time.After(updateTimeout):
+		t.Fatal("timed out waiting for initial ClusterIP fallback")
+	}
+
+	// Enabling passthrough LB forbids ClusterIP fallback; when pod probes still fail,
+	// the stale ClusterIP destination must be invalidated immediately.
+	rbm.updateNetworkConfig(true /*usePassthroughLb*/, netcfg.MeshCompatibilityModeAuto)
+
+	select {
+	case u := <-rbm.updates():
+		if u.ClusterIPDest != "" || len(u.Dests) != 0 {
+			t.Fatalf("expected invalidated empty update, got %+v", u)
+		}
+	case <-time.After(updateTimeout):
+		t.Fatal("timed out waiting for stale ClusterIP invalidation")
+	}
+}

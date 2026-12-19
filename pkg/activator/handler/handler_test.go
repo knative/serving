@@ -32,6 +32,8 @@ import (
 	"go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"go.uber.org/zap"
+	corev1 "k8s.io/api/core/v1"
+	netcfg "knative.dev/networking/pkg/config"
 	netheader "knative.dev/networking/pkg/http/header"
 	pkgnet "knative.dev/pkg/network"
 	"knative.dev/pkg/ptr"
@@ -218,6 +220,99 @@ func TestActivationHandlerPassthroughLb(t *testing.T) {
 		}
 	case <-time.After(1 * time.Second):
 		t.Error("Timed out waiting for a request to be intercepted")
+	}
+}
+
+func TestActivationHandlerDynamicPassthroughLbFromConfigStore(t *testing.T) {
+	interceptCh := make(chan *http.Request, 2)
+	rt := pkgnet.RoundTripperFunc(func(r *http.Request) (*http.Response, error) {
+		interceptCh <- r
+		return httptest.NewRecorder().Result(), nil
+	})
+
+	ctx, cancel, _ := rtesting.SetupFakeContextWithCancel(t)
+	defer cancel()
+
+	// Start with passthrough disabled at construction time.
+	handler := New(ctx, fakeThrottler{}, rt, false, /*usePassthroughLb*/
+		logging.FromContext(ctx), false /* TLS */, nil, nil)
+	configStore := activatorconfig.NewStore(logging.FromContext(ctx))
+
+	// Dynamically enable mesh pod addressability via config-network without recreating handler.
+	configStore.OnConfigChanged(&corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: netcfg.ConfigMapName},
+		Data: map[string]string{
+			"enable-mesh-pod-addressability": "true",
+		},
+	})
+	sendRequest(testNamespace, testRevName, handler, configStore)
+
+	req1 := <-interceptCh
+	if got, want := req1.Host, "real-name-private.real-namespace"; got != want {
+		t.Errorf("Host after enabling = %q, want %q", got, want)
+	}
+	if got := req1.Header.Get(netheader.PassthroughLoadbalancingKey); got != "true" {
+		t.Errorf("PassthroughLoadbalancing header = %q, want true", got)
+	}
+
+	// Dynamically disable mesh pod addressability again.
+	configStore.OnConfigChanged(&corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: netcfg.ConfigMapName},
+		Data: map[string]string{
+			"enable-mesh-pod-addressability": "false",
+		},
+	})
+	sendRequest(testNamespace, testRevName, handler, configStore)
+
+	req2 := <-interceptCh
+	if got := req2.Header.Get(netheader.PassthroughLoadbalancingKey); got != "" {
+		t.Errorf("PassthroughLoadbalancing header after disabling = %q, want empty", got)
+	}
+}
+
+type configAwareFakeThrottler struct {
+	dest             string
+	usePassthroughLb bool
+}
+
+func (c configAwareFakeThrottler) Try(ctx context.Context, _ types.NamespacedName, fn func(string, bool) error) error {
+	return fn(c.dest, false)
+}
+
+func (c configAwareFakeThrottler) TryWithConfig(_ context.Context, _ types.NamespacedName, fn func(string, bool, bool) error) error {
+	return fn(c.dest, false, c.usePassthroughLb)
+}
+
+func TestActivationHandlerUsesBackendCoupledPassthroughConfig(t *testing.T) {
+	interceptCh := make(chan *http.Request, 1)
+	rt := pkgnet.RoundTripperFunc(func(r *http.Request) (*http.Response, error) {
+		interceptCh <- r
+		return httptest.NewRecorder().Result(), nil
+	})
+
+	ctx, cancel, _ := rtesting.SetupFakeContextWithCancel(t)
+	defer cancel()
+
+	// Request context has passthrough=false (e.g. queued before live config flip),
+	// while the selected backend from TryWithConfig requires passthrough=true.
+	throttler := configAwareFakeThrottler{dest: "10.0.0.5:8012", usePassthroughLb: true}
+	handler := New(ctx, throttler, rt, false /*usePassthroughLb*/, logging.FromContext(ctx), false /* TLS */, nil, nil)
+
+	configStore := activatorconfig.NewStore(logging.FromContext(ctx))
+	configStore.OnConfigChanged(&corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: netcfg.ConfigMapName},
+		Data: map[string]string{
+			"enable-mesh-pod-addressability": "false",
+		},
+	})
+	sendRequest(testNamespace, testRevName, handler, configStore)
+
+	gotReq := <-interceptCh
+	if got, want := gotReq.Host, "real-name-private.real-namespace"; got != want {
+		t.Errorf("Host = %q, want %q", got, want)
+	}
+	if got := gotReq.Header.Get(netheader.PassthroughLoadbalancingKey); got != "true" {
+		t.Errorf("PassthroughLoadbalancing header = %q, want true", got)
 	}
 }
 
