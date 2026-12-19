@@ -22,7 +22,7 @@ metadata:
     app.kubernetes.io/component: controller
     app.kubernetes.io/version: devel
   annotations:
-    knative.dev/example-checksum: "2ce43e90"
+    knative.dev/example-checksum: "b3f30d41"
 data:
   _example: |-
     ################################
@@ -97,6 +97,12 @@ data:
     # WARNING: Cannot safely be disabled once enabled.
     # See: https://knative.dev/docs/serving/feature-flags/#kubernetes-fieldref
     kubernetes.podspec-fieldref: "disabled"
+
+    # Indicates whether Kubernetes FileKeyRef support is enabled
+    #
+    # WARNING: Cannot safely be disabled once enabled.
+    # See: https://knative.dev/docs/serving/feature-flags/#kubernetes-filekeyref
+    kubernetes.podspec-filekeyref: "disabled"
 
     # Indicates whether Kubernetes RuntimeClassName support is enabled
     #

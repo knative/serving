@@ -222,6 +222,24 @@ func TestFeaturesConfiguration(t *testing.T) {
 			"kubernetes.podspec-fieldref": "Disabled",
 		},
 	}, {
+		name:    "kubernetes.podspec-filekeyref Allowed",
+		wantErr: false,
+		wantFeatures: defaultWith(&Features{
+			PodSpecFileKeyRef: Allowed,
+		}),
+		data: map[string]string{
+			"kubernetes.podspec-filekeyref": "Allowed",
+		},
+	}, {
+		name:    "kubernetes.podspec-filekeyref Enabled",
+		wantErr: false,
+		wantFeatures: defaultWith(&Features{
+			PodSpecFileKeyRef: Enabled,
+		}),
+		data: map[string]string{
+			"kubernetes.podspec-filekeyref": "Enabled",
+		},
+	}, {
 		name:    "kubernetes.podspec-hostaliases Disabled",
 		wantErr: false,
 		wantFeatures: defaultWith(&Features{

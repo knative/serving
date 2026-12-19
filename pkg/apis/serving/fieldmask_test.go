@@ -617,31 +617,36 @@ func TestEnvVarMask(t *testing.T) {
 
 func TestEnvVarSourceMask(t *testing.T) {
 	tests := []struct {
-		name     string
-		fieldRef bool
-		in       *corev1.EnvVarSource
-		want     *corev1.EnvVarSource
+		name       string
+		fieldRef   bool
+		fileKeyRef bool
+		in         *corev1.EnvVarSource
+		want       *corev1.EnvVarSource
 	}{{
-		name:     "FieldRef false",
-		fieldRef: false,
+		name:       "feature refs disabled",
+		fieldRef:   false,
+		fileKeyRef: false,
 		in: &corev1.EnvVarSource{
 			ConfigMapKeyRef:  &corev1.ConfigMapKeySelector{},
 			SecretKeyRef:     &corev1.SecretKeySelector{},
 			FieldRef:         &corev1.ObjectFieldSelector{},
 			ResourceFieldRef: &corev1.ResourceFieldSelector{},
+			FileKeyRef:       &corev1.FileKeySelector{},
 		},
 		want: &corev1.EnvVarSource{
 			ConfigMapKeyRef: &corev1.ConfigMapKeySelector{},
 			SecretKeyRef:    &corev1.SecretKeySelector{},
 		},
 	}, {
-		name:     "FieldRef true",
-		fieldRef: true,
+		name:       "field refs enabled",
+		fieldRef:   true,
+		fileKeyRef: false,
 		in: &corev1.EnvVarSource{
 			ConfigMapKeyRef:  &corev1.ConfigMapKeySelector{},
 			SecretKeyRef:     &corev1.SecretKeySelector{},
 			FieldRef:         &corev1.ObjectFieldSelector{},
 			ResourceFieldRef: &corev1.ResourceFieldSelector{},
+			FileKeyRef:       &corev1.FileKeySelector{},
 		},
 		want: &corev1.EnvVarSource{
 			ConfigMapKeyRef:  &corev1.ConfigMapKeySelector{},
@@ -649,11 +654,27 @@ func TestEnvVarSourceMask(t *testing.T) {
 			FieldRef:         &corev1.ObjectFieldSelector{},
 			ResourceFieldRef: &corev1.ResourceFieldSelector{},
 		},
+	}, {
+		name:       "file key refs enabled",
+		fieldRef:   false,
+		fileKeyRef: true,
+		in: &corev1.EnvVarSource{
+			ConfigMapKeyRef:  &corev1.ConfigMapKeySelector{},
+			SecretKeyRef:     &corev1.SecretKeySelector{},
+			FieldRef:         &corev1.ObjectFieldSelector{},
+			ResourceFieldRef: &corev1.ResourceFieldSelector{},
+			FileKeyRef:       &corev1.FileKeySelector{},
+		},
+		want: &corev1.EnvVarSource{
+			ConfigMapKeyRef: &corev1.ConfigMapKeySelector{},
+			SecretKeyRef:    &corev1.SecretKeySelector{},
+			FileKeyRef:      &corev1.FileKeySelector{},
+		},
 	}}
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			got := EnvVarSourceMask(test.in, test.fieldRef)
+			got := EnvVarSourceMask(test.in, test.fieldRef, test.fileKeyRef)
 
 			if &test.want == &got {
 				t.Error("Input and output share addresses. Want different addresses")
@@ -665,7 +686,7 @@ func TestEnvVarSourceMask(t *testing.T) {
 				t.Error("EnvVarSourceMask (-want, +got):", diff)
 			}
 
-			if got = EnvVarSourceMask(nil, test.fieldRef); got != nil {
+			if got = EnvVarSourceMask(nil, test.fieldRef, test.fileKeyRef); got != nil {
 				t.Errorf("EnvVarSourceMask(nil) = %v, want: nil", got)
 			}
 		})
