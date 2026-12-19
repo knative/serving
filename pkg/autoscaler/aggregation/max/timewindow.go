@@ -19,6 +19,8 @@ package max
 import (
 	"math"
 	"time"
+
+	"knative.dev/serving/pkg/autoscaler/aggregation"
 )
 
 // TimeWindow is a descending minima window whose indexes are calculated based
@@ -36,7 +38,7 @@ func NewTimeWindow(duration, granularity time.Duration) *TimeWindow {
 
 // Record records a value in the bucket derived from the given time.
 func (t *TimeWindow) Record(now time.Time, value int32) {
-	index := int(now.Unix()) / int(t.granularity.Seconds())
+	index := int(aggregation.WindowTime(now).Unix()) / int(t.granularity.Seconds())
 	t.window.Record(index, value)
 }
 
