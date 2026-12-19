@@ -26,11 +26,9 @@ type Config struct {
 	// Target concurrency knobs for different container concurrency configurations.
 	ContainerConcurrencyTargetFraction float64
 	ContainerConcurrencyTargetDefault  float64
-	// TargetUtilization is used for the metrics other than concurrency. This is not
-	// configurable now. Customers can override it by specifying
-	// autoscaling.knative.dev/targetUtilizationPercentage in Revision annotation.
-	// TODO(yanweiguo): Expose this to config-autoscaler configmap and eventually
-	// deprecate ContainerConcurrencyTargetFraction.
+	// TargetUtilization is used for the metrics other than concurrency. Configurable via
+	// target-utilization-percentage in config-autoscaler and overridable per revision via
+	// autoscaling.knative.dev/target-utilization-percentage.
 	TargetUtilization float64
 	// RPSTargetDefault is the default target value for requests per second.
 	RPSTargetDefault float64
@@ -87,5 +85,6 @@ type Config struct {
 	// add an additional delay to the very last pod, if required.
 	ScaleDownDelay time.Duration
 
-	PodAutoscalerClass string
+	PodAutoscalerClass  string
+	PodAutoscalerMetric string
 }

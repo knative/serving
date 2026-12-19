@@ -53,6 +53,7 @@ func TestNewConfig(t *testing.T) {
 			"max-scale-down-rate":                     "3.0",
 			"max-scale-up-rate":                       "1.01",
 			"container-concurrency-target-percentage": "0.71",
+			"target-utilization-percentage":           "80",
 			"container-concurrency-target-default":    "10.5",
 			"requests-per-second-target-default":      "10.11",
 			"target-burst-capacity":                   "12345",
@@ -62,6 +63,7 @@ func TestNewConfig(t *testing.T) {
 			"panic-window-percentage":                 "10",
 			"panic-threshold-percentage":              "200",
 			"pod-autoscaler-class":                    "some.class",
+			"pod-autoscaler-metric":                   "custom-metric",
 			"activator-capacity":                      "905",
 			"scale-to-zero-pod-retention-period":      "2m3s",
 		},
@@ -70,6 +72,7 @@ func TestNewConfig(t *testing.T) {
 			c.TargetBurstCapacity = 12345
 			c.ContainerConcurrencyTargetDefault = 10.5
 			c.ContainerConcurrencyTargetFraction = 0.71
+			c.TargetUtilization = 0.8
 			c.RPSTargetDefault = 10.11
 			c.MaxScaleDownRate = 3
 			c.MaxScaleUpRate = 1.01
@@ -77,6 +80,7 @@ func TestNewConfig(t *testing.T) {
 			c.StableWindow = 5 * time.Minute
 			c.ActivatorCapacity = 905
 			c.PodAutoscalerClass = "some.class"
+			c.PodAutoscalerMetric = "custom-metric"
 			c.ScaleToZeroPodRetentionPeriod = 2*time.Minute + 3*time.Second
 			return c
 		}(),
@@ -205,6 +209,34 @@ func TestNewConfig(t *testing.T) {
 		name: "invalid RPS target, too small",
 		input: map[string]string{
 			"requests-per-second-target-default": "-5.25",
+		},
+		wantErr: true,
+	}, {
+		name: "kpa default metric set to rps",
+		input: map[string]string{
+			"pod-autoscaler-metric": "rps",
+		},
+		want: func() *autoscalerconfig.Config {
+			c := defaultConfig()
+			c.PodAutoscalerMetric = "rps"
+			return c
+		}(),
+	}, {
+		name: "invalid kpa default metric",
+		input: map[string]string{
+			"pod-autoscaler-metric": "cpu",
+		},
+		wantErr: true,
+	}, {
+		name: "invalid target-utilization-percentage too small",
+		input: map[string]string{
+			"target-utilization-percentage": "0",
+		},
+		wantErr: true,
+	}, {
+		name: "invalid target-utilization-percentage too large",
+		input: map[string]string{
+			"target-utilization-percentage": "101",
 		},
 		wantErr: true,
 	}, {

@@ -46,9 +46,13 @@ func (pa *PodAutoscaler) SetDefaults(ctx context.Context) {
 		// Default class based on configmap setting (KPA if none specified).
 		pa.Annotations[autoscaling.ClassAnnotationKey] = config.Autoscaler.PodAutoscalerClass
 	}
-	// Default metric per class.
+	// Default metric per configmap (when matching configured class) or class.
 	if _, ok := pa.Annotations[autoscaling.MetricAnnotationKey]; !ok {
-		pa.Annotations[autoscaling.MetricAnnotationKey] = defaultMetric(pa.Class())
+		if config.Autoscaler.PodAutoscalerMetric != "" && pa.Class() == config.Autoscaler.PodAutoscalerClass {
+			pa.Annotations[autoscaling.MetricAnnotationKey] = config.Autoscaler.PodAutoscalerMetric
+		} else {
+			pa.Annotations[autoscaling.MetricAnnotationKey] = defaultMetric(pa.Class())
+		}
 	}
 }
 
