@@ -19,8 +19,10 @@ package v1
 import (
 	"context"
 	"fmt"
+	"math"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/google/go-cmp/cmp"
 
@@ -1141,6 +1143,45 @@ func TestRevisionTemplateSpecValidation(t *testing.T) {
 			Message: "progress-deadline=0s must be positive",
 			Paths:   []string{serving.ProgressDeadlineAnnotationKey},
 		}).ViaField("metadata.annotations"),
+	}, {
+		// The longest deadline that still fits the Deployment's int32 progressDeadlineSeconds.
+		name: "maximum progress-deadline",
+		ctx:  autoscalerConfigCtx(true, 1),
+		rts: &RevisionTemplateSpec{
+			ObjectMeta: metav1.ObjectMeta{
+				Annotations: map[string]string{
+					serving.ProgressDeadlineAnnotationKey: "596523h14m7s",
+				},
+			},
+			Spec: RevisionSpec{
+				PodSpec: corev1.PodSpec{
+					Containers: []corev1.Container{{
+						Image: "helloworld",
+					}},
+				},
+			},
+		},
+		want: nil,
+	}, {
+		// One second more would overflow progressDeadlineSeconds to a negative value.
+		name: "progress-deadline overflows int32 seconds",
+		ctx:  autoscalerConfigCtx(true, 1),
+		rts: &RevisionTemplateSpec{
+			ObjectMeta: metav1.ObjectMeta{
+				Annotations: map[string]string{
+					serving.ProgressDeadlineAnnotationKey: "596523h14m8s",
+				},
+			},
+			Spec: RevisionSpec{
+				PodSpec: corev1.PodSpec{
+					Containers: []corev1.Container{{
+						Image: "helloworld",
+					}},
+				},
+			},
+		},
+		want: apis.ErrOutOfBoundsValue("596523h14m8s", time.Second, math.MaxInt32*time.Second,
+			serving.ProgressDeadlineAnnotationKey).ViaField("metadata.annotations"),
 	}, {
 		name: "invalid networking.knative.dev/visibility annotation",
 		rts: &RevisionTemplateSpec{

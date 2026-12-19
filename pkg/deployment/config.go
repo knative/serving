@@ -19,6 +19,7 @@ package deployment
 import (
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -216,6 +217,12 @@ func NewConfigFromMap(configMap map[string]string) (*Config, error) {
 
 	if nc.ProgressDeadline.Truncate(time.Second) != nc.ProgressDeadline {
 		return nil, fmt.Errorf("progress-deadline must be rounded to a whole second, was: %v", nc.ProgressDeadline)
+	}
+
+	// The deadline becomes the Deployment's int32 progressDeadlineSeconds,
+	// so a longer value would overflow it.
+	if nc.ProgressDeadline > math.MaxInt32*time.Second {
+		return nil, fmt.Errorf("progress-deadline must be at most %v, was: %v", math.MaxInt32*time.Second, nc.ProgressDeadline)
 	}
 
 	if nc.DigestResolutionTimeout <= 0 {
