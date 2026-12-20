@@ -41,7 +41,7 @@ type timeoutWriter struct {
 	handlerDone     bool // No new timeout can win after handler completion.
 	stopRequested   bool // Watchdog can stop after any timeout response is flushed.
 	timeoutResponse bool
-	abortStream     bool // Committed gRPC data cannot be followed by timeout text.
+	abortStream     bool
 	lastWriteTime   time.Time
 	conn            net.Conn
 	wake            chan struct{}
@@ -158,8 +158,7 @@ func (tw *timeoutWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 		_ = tracked.Close()
 		return nil, nil, err
 	}
-	// Retain the original reader's prefetched bytes. Observe buffered traffic
-	// too, since custom tunnel handlers may not use the raw connection.
+	// Preserve prefetched input and observe buffered reads as well as raw I/O.
 	reader := &timeoutReader{Reader: buffers.Reader, writer: tw}
 	trackedBuffers := bufio.NewReadWriter(
 		bufio.NewReaderSize(reader, buffers.Reader.Size()),
@@ -206,56 +205,4 @@ func (c *timeoutConn) Write(p []byte) (int, error) {
 	// write must not hold the state lock or hide activity until it completes.
 	c.writer.activity()
 	return c.Conn.Write(p)
-}
-
-// These helpers model timeout transitions without changing committed status.
-// The production watchdog only marks timedOut; the handler writes the response.
-func (tw *timeoutWriter) tryTimeoutAndWriteError(msg string) bool {
-	tw.mu.Lock()
-	defer tw.mu.Unlock()
-	if tw.timedOut {
-		return false
-	}
-	tw.timeoutAndWriteError(msg)
-	return true
-}
-
-func (tw *timeoutWriter) tryResponseStartTimeoutAndWriteError(msg string) bool {
-	tw.mu.Lock()
-	defer tw.mu.Unlock()
-	if tw.started || tw.timedOut {
-		return false
-	}
-	tw.timeoutAndWriteError(msg)
-	return true
-}
-
-func (tw *timeoutWriter) tryIdleTimeoutAndWriteError(now time.Time, idle time.Duration, msg string) (bool, time.Duration) {
-	tw.mu.Lock()
-	defer tw.mu.Unlock()
-	remaining := idle - now.Sub(tw.lastWriteTime)
-	if remaining > 0 {
-		return false, remaining
-	}
-	if tw.timedOut {
-		return false, 0
-	}
-	tw.timeoutAndWriteError(msg)
-	return true, 0
-}
-
-// Caller serializes state. Preserve HTTP timeout text, but never append to gRPC.
-func (tw *timeoutWriter) timeoutAndWriteError(msg string) {
-	tw.timedOut = true
-	if tw.conn != nil {
-		return // HTTP error bodies cannot be written after hijacking.
-	}
-	if tw.started {
-		if !tw.abortStream {
-			_, _ = io.WriteString(tw.w, msg)
-		}
-		return
-	}
-	tw.w.WriteHeader(http.StatusGatewayTimeout)
-	_, _ = io.WriteString(tw.w, msg)
 }

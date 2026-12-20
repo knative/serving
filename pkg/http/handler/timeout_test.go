@@ -116,7 +116,7 @@ func TestTryTimeoutAndWriteErrorBehavior(t *testing.T) {
 			wantBody:       "timeout error",
 		},
 		{
-			name: "writes error when response already started but not timed out",
+			name: "times out and appends an error to a started response",
 			setup: func(tw *timeoutWriter) {
 				// Write something first
 				tw.WriteHeader(http.StatusOK)
@@ -197,8 +197,7 @@ type timeoutHandlerTestScenario struct {
 // happen after cancellation. A synchronous handler cannot wait on a mutex that
 // is held by its caller until ServeHTTP returns. Step(0) delivers fake timers
 // reset concurrently with the initial clock advance without advancing time.
-func waitForTestTimeout(c *clocktest.FakeClock, r *http.Request, w http.ResponseWriter) {
-	writer := w.(*timeoutWriter)
+func waitForTestTimeout(c *clocktest.FakeClock, r *http.Request) {
 	for {
 		select {
 		case <-r.Context().Done():
@@ -206,11 +205,6 @@ func waitForTestTimeout(c *clocktest.FakeClock, r *http.Request, w http.Response
 		default:
 		}
 		c.Step(0)
-		// Re-evaluate a manual clock jump that raced a relative timer Reset.
-		// This does not report response activity or advance fake time.
-		writer.mu.Lock()
-		writer.notify()
-		writer.mu.Unlock()
 		runtime.Gosched()
 	}
 }
@@ -286,7 +280,7 @@ func TestTimeToResponseStartTimeoutHandler(t *testing.T) {
 		handler: func(c *clocktest.FakeClock, mux *sync.Mutex, writeErrors chan error) http.Handler {
 			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				c.Step(immediateTimeout)
-				waitForTestTimeout(c, r, w)
+				waitForTestTimeout(c, r)
 				_, werr := w.Write([]byte("hi"))
 				writeErrors <- werr
 			})
@@ -314,7 +308,7 @@ func TestTimeToResponseStartTimeoutHandler(t *testing.T) {
 		handler: func(c *clocktest.FakeClock, mux *sync.Mutex, _ chan error) http.Handler {
 			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				c.Step(immediateTimeout)
-				waitForTestTimeout(c, r, w)
+				waitForTestTimeout(c, r)
 				panic(http.ErrAbortHandler)
 			})
 		},
@@ -433,7 +427,7 @@ func TestIdleTimeoutHandler(t *testing.T) {
 		handler: func(c *clocktest.FakeClock, mux *sync.Mutex, writeErrors chan error) http.Handler {
 			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				c.Step(immediateIdleTimeout)
-				waitForTestTimeout(c, r, w)
+				waitForTestTimeout(c, r)
 				_, werr := w.Write([]byte("hi"))
 				writeErrors <- werr
 			})
@@ -463,7 +457,7 @@ func TestIdleTimeoutHandler(t *testing.T) {
 		handler: func(c *clocktest.FakeClock, mux *sync.Mutex, _ chan error) http.Handler {
 			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				c.Step(immediateIdleTimeout)
-				waitForTestTimeout(c, r, w)
+				waitForTestTimeout(c, r)
 				panic(http.ErrAbortHandler)
 			})
 		},
@@ -500,7 +494,7 @@ func TestIdleTimeoutHandler(t *testing.T) {
 			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Write([]byte("foo"))
 				c.Step(shortIdleTimeout + 1*time.Millisecond)
-				waitForTestTimeout(c, r, w)
+				waitForTestTimeout(c, r)
 				panic(http.ErrAbortHandler)
 			})
 		},
@@ -560,7 +554,7 @@ func TestTimeoutHandler(t *testing.T) {
 		handler: func(c *clocktest.FakeClock, mux *sync.Mutex, _ chan error) http.Handler {
 			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				c.Step(longTimeout)
-				waitForTestTimeout(c, r, w)
+				waitForTestTimeout(c, r)
 				w.Write([]byte("hi"))
 			})
 		},
@@ -586,7 +580,7 @@ func TestTimeoutHandler(t *testing.T) {
 		handler: func(c *clocktest.FakeClock, mux *sync.Mutex, _ chan error) http.Handler {
 			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				c.Step(immediateTimeout)
-				waitForTestTimeout(c, r, w)
+				waitForTestTimeout(c, r)
 				panic(http.ErrAbortHandler)
 			})
 		},

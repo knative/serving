@@ -17,6 +17,7 @@ limitations under the License.
 package handler
 
 import (
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -25,7 +26,6 @@ import (
 
 	"go.uber.org/zap"
 	"k8s.io/utils/clock"
-	clocktest "k8s.io/utils/clock/testing"
 	pkgnet "knative.dev/pkg/network"
 )
 
@@ -48,34 +48,8 @@ func timeoutTestProxy(target string) *httputil.ReverseProxy {
 	}
 	return proxy
 }
-
 func timeoutTestHandlerWithClock(h http.Handler, msg string, tf TimeoutFunc, log *zap.SugaredLogger, c clock.Clock) http.Handler {
 	return &timeoutHandler{handler: h, body: msg, timeoutFunc: tf, logger: log, clock: c}
-}
-
-// timerReadyClock exposes when the watchdog has actually armed its deadline.
-// HasWaiters alone also sees the initial placeholder timer and can race Reset.
-type timerReadyClock struct {
-	*clocktest.FakeClock
-	armed chan struct{}
-}
-
-func (c *timerReadyClock) NewTimer(delay time.Duration) clock.Timer {
-	return &timerReadyTimer{Timer: c.FakeClock.NewTimer(delay), armed: c.armed}
-}
-
-type timerReadyTimer struct {
-	clock.Timer
-	armed chan struct{}
-}
-
-func (t *timerReadyTimer) Reset(delay time.Duration) bool {
-	active := t.Timer.Reset(delay)
-	select {
-	case t.armed <- struct{}{}:
-	default:
-	}
-	return active
 }
 
 // The fake-clock tests exercise cancellation and timer cleanup independently of
@@ -84,3 +58,53 @@ type deadlineRecorder struct{ *httptest.ResponseRecorder }
 
 func (w *deadlineRecorder) SetReadDeadline(time.Time) error  { return nil }
 func (w *deadlineRecorder) SetWriteDeadline(time.Time) error { return nil }
+
+// These helpers preserve legacy unit-test scenarios. Production timeout
+// transitions run through the watchdog and synchronous response owner.
+func (tw *timeoutWriter) tryTimeoutAndWriteError(msg string) bool {
+	tw.mu.Lock()
+	defer tw.mu.Unlock()
+	if tw.timedOut {
+		return false
+	}
+	tw.timeoutAndWriteError(msg)
+	return true
+}
+
+func (tw *timeoutWriter) tryResponseStartTimeoutAndWriteError(msg string) bool {
+	tw.mu.Lock()
+	defer tw.mu.Unlock()
+	if tw.started || tw.timedOut {
+		return false
+	}
+	tw.timeoutAndWriteError(msg)
+	return true
+}
+
+func (tw *timeoutWriter) tryIdleTimeoutAndWriteError(now time.Time, idle time.Duration, msg string) (bool, time.Duration) {
+	tw.mu.Lock()
+	defer tw.mu.Unlock()
+	remaining := idle - now.Sub(tw.lastWriteTime)
+	if remaining > 0 {
+		return false, remaining
+	}
+	if tw.timedOut {
+		return false, 0
+	}
+	tw.timeoutAndWriteError(msg)
+	return true, 0
+}
+
+// Caller serializes state. Never append an error body to a committed response.
+func (tw *timeoutWriter) timeoutAndWriteError(msg string) {
+	tw.timedOut = true
+	if tw.conn != nil {
+		return
+	}
+	if tw.started {
+		_, _ = io.WriteString(tw.w, msg)
+		return
+	}
+	tw.w.WriteHeader(http.StatusGatewayTimeout)
+	_, _ = io.WriteString(tw.w, msg)
+}

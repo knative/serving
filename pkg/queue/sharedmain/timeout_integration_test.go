@@ -55,7 +55,7 @@ func assertTimeoutMetric(t *testing.T, reader *metric.ManualReader, status int64
 	t.Fatalf("no duration metric for status %d: %+v", status, rm)
 }
 
-func TestSynchronousProductionChain(t *testing.T) {
+func testTimeoutProductionChain(t *testing.T) {
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { <-r.Context().Done() }))
 	defer backend.Close()
 	_, port, _ := net.SplitHostPort(backend.Listener.Addr().String())
@@ -78,13 +78,13 @@ func TestSynchronousProductionChain(t *testing.T) {
 	}
 	defer res.Body.Close()
 	io.ReadAll(res.Body)
-	if res.StatusCode != http.StatusGatewayTimeout {
+	if res.StatusCode != 504 {
 		t.Fatalf("status=%d", res.StatusCode)
 	}
 	assertTimeoutMetric(t, reader, 504)
 }
 
-func TestSynchronousBreakerAndMetrics(t *testing.T) {
+func testTimeoutBreakerAndMetrics(t *testing.T) {
 	for _, mode := range []string{"queued-timeout", "queue-full", "upstream-error"} {
 		t.Run(mode, func(t *testing.T) {
 			reader := metric.NewManualReader()
@@ -158,4 +158,72 @@ func TestSynchronousBreakerAndMetrics(t *testing.T) {
 			assertTimeoutMetric(t, reader, int64(want))
 		})
 	}
+}
+
+func testTimeoutAppMetricDuration(t *testing.T) {
+	reader := metric.NewManualReader()
+	mp := metric.NewMeterProvider(metric.WithReader(reader))
+	defer mp.Shutdown(context.Background())
+	tp := trace.NewTracerProvider()
+	defer tp.Shutdown(context.Background())
+	breaker := queue.NewBreaker(queue.BreakerParams{QueueDepth: 2, MaxConcurrency: 1, InitialCapacity: 0})
+	app := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("ok")) })
+	metrics, err := queue.NewAppRequestMetricsHandler(mp, app, breaker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inner := queue.ProxyHandler(tp.Tracer("test"), breaker, netstats.NewRequestStats(time.Now()), metrics)
+	h := timeouthandler.NewTimeoutHandler(inner, "timeout", func(*http.Request) (time.Duration, time.Duration, time.Duration) { return time.Second, 0, 0 }, zap.NewNop().Sugar())
+	f := httptest.NewServer(h)
+	defer f.Close()
+	done := make(chan error, 1)
+	start := time.Now()
+	go func() {
+		res, err := f.Client().Get(f.URL)
+		if res != nil {
+			io.ReadAll(res.Body)
+			res.Body.Close()
+		}
+		done <- err
+	}()
+	until := time.Now().Add(time.Second)
+	for breaker.InFlight() != 1 {
+		if time.Now().After(until) {
+			breaker.UpdateConcurrency(1)
+			t.Fatal("request did not queue")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	time.Sleep(200 * time.Millisecond)
+	breaker.UpdateConcurrency(1)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if time.Since(start) < 200*time.Millisecond {
+		t.Fatal("request did not wait")
+	}
+	var rm metricdata.ResourceMetrics
+	if err = reader.Collect(context.Background(), &rm); err != nil {
+		t.Fatal(err)
+	}
+	for _, scope := range rm.ScopeMetrics {
+		for _, m := range scope.Metrics {
+			if h, ok := m.Data.(metricdata.Histogram[float64]); ok {
+				for _, p := range h.DataPoints {
+					if p.Sum >= 0.1 {
+						t.Fatalf("app metric included queue wait: %f seconds", p.Sum)
+					}
+					t.Logf("end-to-end=%s app duration=%f seconds", time.Since(start), p.Sum)
+					return
+				}
+			}
+		}
+	}
+	t.Fatal("app duration histogram missing")
+}
+
+func TestTimeoutProductionChain(t *testing.T) {
+	t.Run("upstream-timeout", testTimeoutProductionChain)
+	t.Run("breaker", testTimeoutBreakerAndMetrics)
+	t.Run("app-duration-excludes-queue", testTimeoutAppMetricDuration)
 }

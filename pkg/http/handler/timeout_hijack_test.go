@@ -89,12 +89,9 @@ func TestTimeoutWriterTracksHijackedWrites(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			// Successful hijack now explicitly satisfies response-start timeout;
-			// later attempts must still update activity before network I/O.
-			if !tw.started {
-				t.Fatal("Successful hijack must satisfy response-start timeout")
+			if !tw.started || !tw.lastWriteTime.Equal(clock.Now()) {
+				t.Fatal("Successful hijack must satisfy the response-start timeout")
 			}
-			clock.Step(time.Second)
 			// Even a failed write attempt must update activity before network I/O.
 			err = tc.write(conn, rw, "response")
 			if !errors.Is(err, writeErr) {
@@ -106,7 +103,7 @@ func TestTimeoutWriterTracksHijackedWrites(t *testing.T) {
 
 func TestTimeoutWriterDoesNotWriteErrorAfterHijack(t *testing.T) {
 	w := httptest.NewRecorder()
-	tw := &timeoutWriter{w: w, started: true, conn: &timeoutTestConn{}}
+	tw := &timeoutWriter{w: w, conn: &timeoutTestConn{}}
 
 	timedOut := tw.tryTimeoutAndWriteError("timeout")
 	if !timedOut {

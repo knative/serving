@@ -45,7 +45,7 @@ type timeoutSettings struct {
 
 type timeoutDecision struct {
 	deadline time.Time
-	cause    requestTimeoutError
+	cause    requestTimeout
 	expired  bool
 	finished bool
 }
@@ -99,6 +99,11 @@ func (h *timeoutHandler) watchRequest(writer *timeoutWriter, watchdog *timeoutWa
 		var tick <-chan time.Time
 		if !decision.deadline.IsZero() {
 			watchdog.resetTimer(decision.deadline.Sub(h.clock.Now()))
+			// A fake clock (or scheduler delay) can advance between computing
+			// the delay and resetting the timer. Recheck before waiting.
+			if !h.clock.Now().Before(decision.deadline) {
+				continue
+			}
 			tick = watchdog.timer.C()
 		}
 		select {
@@ -133,7 +138,7 @@ func (h *timeoutHandler) nextTimeout(writer *timeoutWriter, settings timeoutSett
 	return decision
 }
 
-func (d *timeoutDecision) consider(deadline time.Time, cause requestTimeoutError) {
+func (d *timeoutDecision) consider(deadline time.Time, cause requestTimeout) {
 	if d.deadline.IsZero() || deadline.Before(d.deadline) {
 		d.deadline = deadline
 		d.cause = cause

@@ -31,7 +31,7 @@ import (
 
 func TestWebSocketResponseStartTimeoutBeforeHandshake(t *testing.T) {
 	const timeout = 500 * time.Millisecond
-	// Timers are now scoped to each handler/clock; no global cache to clear.
+	// Timers are scoped to each handler and clock.
 
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Never complete the handshake; wait for the proxy to cancel.

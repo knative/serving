@@ -45,22 +45,21 @@ type timeoutHandler struct {
 	watchdogs sync.Pool
 }
 
-type requestTimeoutError string
+type requestTimeout string
 
-func (e requestTimeoutError) Error() string        { return string(e) + " timeout" }
-func (e requestTimeoutError) Is(target error) bool { return target == context.DeadlineExceeded }
+func (e requestTimeout) Error() string        { return string(e) + " timeout" }
+func (e requestTimeout) Is(target error) bool { return target == context.DeadlineExceeded }
 
 // IsRequestTimeout distinguishes our timeout from cancellation by another owner.
 func IsRequestTimeout(ctx context.Context) bool {
-	var timeout requestTimeoutError
+	var timeout requestTimeout
 	return errors.As(context.Cause(ctx), &timeout)
 }
 
 // NewTimeoutHandler applies streaming request timeouts. The inner handler runs
 // synchronously and must honor cancellation, including in custom transports.
 // Before response commitment a timeout produces 504. Started HTTP responses
-// finish with the timeout message; committed gRPC streams are aborted rather
-// than corrupted with text. WebSocket traffic in either direction resets idle.
+// finish with the timeout message; committed gRPC streams are aborted.
 //
 // The watchdog cancels work and interrupts I/O but never writes the response.
 // Normal requests leave inherited deadlines untouched. On timeout, deadline
@@ -153,10 +152,8 @@ func (h *timeoutHandler) completeResponse(writer *timeoutWriter, watchdog *timeo
 		if state.abortStream {
 			panic(http.ErrAbortHandler)
 		}
-		// Preserve HTTP conformance: once headers have been sent, return a
-		// normally terminated response rather than a transport reset. The
-		// synchronous owner appends the legacy timeout message after the
-		// inner handler has stopped accessing the response writer.
+		// Preserve a readable HTTP response after the first byte. The inner
+		// handler has stopped accessing the writer before we append timeout text.
 		// #nosec G705 -- h.body is trusted handler configuration, not request input.
 		_, _ = io.WriteString(writer.w, h.body)
 		flushTimeoutResponse(writer.w)

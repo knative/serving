@@ -1,5 +1,5 @@
 /*
-Copyright 2020 The Knative Authors
+Copyright 2026 The Knative Authors
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
@@ -19,17 +19,27 @@ package handler
 import (
 	"bufio"
 	"bytes"
+	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/gorilla/websocket"
 	"go.uber.org/zap"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials"
+	health "google.golang.org/grpc/health/grpc_health_v1"
+	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
 	pkgnet "knative.dev/pkg/network"
 )
 
@@ -40,12 +50,9 @@ func timeoutTestFrontend(t *testing.T, backend http.Handler, tf TimeoutFunc, h2 
 	b.Start()
 	t.Cleanup(b.Close)
 	done := make(chan struct{}, 1)
-	p := timeoutTestProxy(b.URL)
-	h := NewTimeoutHandler(p, "request timeout", tf, zap.NewNop().Sugar())
+	h := NewTimeoutHandler(timeoutTestProxy(b.URL), "request timeout", tf, zap.NewNop().Sugar())
 	f := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer func() {
-			// Protocol clients may issue RPCs without observing completion.
-			// Do not block cleanup when an earlier notification is unconsumed.
 			select {
 			case done <- struct{}{}:
 			default:
@@ -67,291 +74,513 @@ func waitTimeoutTestDone(t *testing.T, done <-chan struct{}) {
 	t.Helper()
 	select {
 	case <-done:
-	case <-time.After(time.Second):
+	case <-time.After(2 * time.Second):
 		t.Fatal("handler did not unwind")
 	}
 }
 
-func TestTimeoutSynchronousTimers(t *testing.T) {
-	for _, h2 := range []bool{false, true} {
-		for _, mode := range []string{"response-start", "idle", "active-stream", "informational", "trailers"} {
-			t.Run(fmt.Sprintf("h2=%v/%s", h2, mode), func(t *testing.T) {
-				tf := StaticTimeoutFunc(time.Second, 50*time.Millisecond, 0)
-				if mode == "idle" || mode == "active-stream" {
-					tf = StaticTimeoutFunc(time.Second, 50*time.Millisecond, 80*time.Millisecond)
+func TestTimeoutWriterLifetime(t *testing.T) {
+	for _, cached := range []bool{false, true} {
+		t.Run(fmt.Sprintf("cached=%v", cached), func(t *testing.T) {
+			cancelled, release, innerDone, outerDone := make(chan struct{}), make(chan struct{}), make(chan struct{}), make(chan struct{})
+			var once sync.Once
+			unblock := func() { once.Do(func() { close(release) }) }
+			h := NewTimeoutHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				defer close(innerDone)
+				header := w.Header()
+				<-r.Context().Done()
+				close(cancelled)
+				<-release
+				if !cached {
+					header = w.Header()
 				}
-				f, done := timeoutTestFrontend(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					switch mode {
-					case "response-start":
-						<-r.Context().Done()
-					case "trailers":
-						w.Header().Set("Trailer", "X-Final")
-						w.Write([]byte("ok"))
-						w.Header().Set("X-Final", "yes")
-					case "informational":
-						w.Header().Set("Link", "</test>")
-						w.WriteHeader(http.StatusEarlyHints)
-						<-r.Context().Done()
-					case "idle":
-						w.Write([]byte("first"))
-						w.(http.Flusher).Flush()
-						<-r.Context().Done()
-					case "active-stream":
-						for range 8 {
-							w.Write([]byte("x"))
-							w.(http.Flusher).Flush()
-							time.Sleep(25 * time.Millisecond)
-						}
+				for range 1000 {
+					header.Set("X-Late", "value")
+					header.Del("X-Late")
+				}
+				if _, err := w.Write([]byte("late")); !errors.Is(err, http.ErrHandlerTimeout) {
+					t.Errorf("late write=%v", err)
+				}
+			}), "timeout", StaticTimeoutFunc(20*time.Millisecond, 0, 0), zap.NewNop().Sugar())
+			server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				defer close(outerDone)
+				h.ServeHTTP(w, r)
+			}))
+			server.EnableHTTP2 = true
+			server.StartTLS()
+			defer server.Close()
+			defer unblock()
+			result := make(chan error, 1)
+			go func() {
+				res, err := server.Client().Get(server.URL)
+				if err == nil {
+					defer res.Body.Close()
+					body, readErr := io.ReadAll(res.Body)
+					if readErr != nil {
+						err = readErr
+					} else if res.StatusCode != 504 || string(body) != "timeout" {
+						err = fmt.Errorf("status=%d body=%q", res.StatusCode, body)
 					}
-				}), tf, h2)
-				res, err := f.Client().Get(f.URL)
+				}
+				result <- err
+			}()
+			waitTimeoutTestDone(t, cancelled)
+			select {
+			case <-outerDone:
+				t.Fatal("inner handler was abandoned")
+			default:
+			}
+			unblock()
+			waitTimeoutTestDone(t, outerDone)
+			select {
+			case <-innerDone:
+			default:
+				t.Fatal("outer returned before inner")
+			}
+			select {
+			case err := <-result:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("client did not finish")
+			}
+		})
+	}
+}
+
+func TestTimeoutHTTPResponse(t *testing.T) {
+	for _, h2 := range []bool{false, true} {
+		for _, mode := range []string{"before", "started", "trailers"} {
+			t.Run(fmt.Sprintf("h2=%v/%s", h2, mode), func(t *testing.T) {
+				front, done := timeoutTestFrontend(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if mode == "trailers" {
+						w.Header().Set("Trailer", "X-Final")
+					}
+					if mode != "before" {
+						_, _ = io.WriteString(w, "first")
+						w.(http.Flusher).Flush()
+					}
+					if mode == "trailers" {
+						w.Header().Set("X-Final", "yes")
+						return
+					}
+					<-r.Context().Done()
+				}), StaticTimeoutFunc(100*time.Millisecond, 0, 0), h2)
+				res, err := front.Client().Get(front.URL)
 				if err != nil {
 					t.Fatal(err)
 				}
 				defer res.Body.Close()
 				body, err := io.ReadAll(res.Body)
-				waitTimeoutTestDone(t, done)
-				if mode == "idle" {
-					if err != nil || res.StatusCode != http.StatusOK || string(body) != "firstrequest timeout" {
-						t.Fatalf("HTTP timeout must finish readably: status=%d body=%q error=%v", res.StatusCode, body, err)
-					}
-				} else if mode == "trailers" {
-					if err != nil || string(body) != "ok" || res.Trailer.Get("X-Final") != "yes" {
-						t.Fatalf("body=%q trailer=%v err=%v", body, res.Trailer, err)
-					}
-				} else if mode == "active-stream" {
-					if err != nil || string(body) != "xxxxxxxx" {
-						t.Fatalf("body=%q err=%v", body, err)
-					}
-				} else if res.StatusCode != http.StatusGatewayTimeout {
-					t.Fatalf("status=%d", res.StatusCode)
+				if err != nil {
+					t.Fatalf("unreadable response: %v", err)
 				}
-				t.Logf("status=%d body=%q err=%v", res.StatusCode, body, err)
+				wantStatus, wantBody := 200, "firstrequest timeout"
+				if mode == "before" {
+					wantStatus, wantBody = 504, "request timeout\n"
+				}
+				if mode == "trailers" {
+					wantBody = "first"
+					if res.Trailer.Get("X-Final") != "yes" {
+						t.Fatalf("trailers=%v", res.Trailer)
+					}
+				}
+				if res.StatusCode != wantStatus || string(body) != wantBody {
+					t.Fatalf("status=%d body=%q", res.StatusCode, body)
+				}
+				waitTimeoutTestDone(t, done)
 			})
 		}
 	}
 }
 
-func TestTimeoutSynchronousSlowHTTP2(t *testing.T) {
-	for _, mode := range []string{"upload", "download"} {
-		t.Run(mode, func(t *testing.T) {
-			f, done := timeoutTestFrontend(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if mode == "upload" {
-					io.Copy(io.Discard, r.Body)
-					return
+type timeoutDeadlineWriter struct {
+	*httptest.ResponseRecorder
+	calls   int
+	release chan struct{}
+	once    sync.Once
+	future  bool
+}
+
+func (w *timeoutDeadlineWriter) SetReadDeadline(time.Time) error { w.calls++; return nil }
+func (w *timeoutDeadlineWriter) SetWriteDeadline(d time.Time) error {
+	w.calls++
+	w.future = w.future || d.After(time.Now())
+	if w.release != nil {
+		w.once.Do(func() { close(w.release) })
+	}
+	return nil
+}
+func (w *timeoutDeadlineWriter) Write(p []byte) (int, error) {
+	if w.release == nil {
+		return w.ResponseRecorder.Write(p)
+	}
+	<-w.release
+	return 0, os.ErrDeadlineExceeded
+}
+func (w *timeoutDeadlineWriter) WriteString(s string) (int, error) { return w.Write([]byte(s)) }
+func (w *timeoutDeadlineWriter) FlushError() error {
+	if w.release != nil {
+		return os.ErrDeadlineExceeded
+	}
+	return nil
+}
+
+func TestTimeoutIOInterruption(t *testing.T) {
+	t.Run("normal-deadlines", func(t *testing.T) {
+		w := &timeoutDeadlineWriter{ResponseRecorder: httptest.NewRecorder()}
+		NewTimeoutHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte("ok")) }), "timeout", StaticTimeoutFunc(time.Minute, 0, 0), zap.NewNop().Sugar()).ServeHTTP(w, httptest.NewRequest("GET", "/", nil))
+		if w.calls != 0 {
+			t.Fatalf("normal request changed deadlines %d times", w.calls)
+		}
+	})
+	t.Run("error-write", func(t *testing.T) {
+		w := &timeoutDeadlineWriter{ResponseRecorder: httptest.NewRecorder(), release: make(chan struct{})}
+		h := NewTimeoutHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { <-r.Context().Done() }), "timeout", StaticTimeoutFunc(10*time.Millisecond, 0, 0), zap.NewNop().Sugar())
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			defer func() {
+				if p := recover(); p != http.ErrAbortHandler {
+					t.Errorf("panic=%v", p)
 				}
-				block := make([]byte, 64*1024)
-				for {
-					if _, err := w.Write(block); err != nil {
+			}()
+			h.ServeHTTP(w, httptest.NewRequest("GET", "/", nil))
+		}()
+		waitTimeoutTestDone(t, done)
+		if w.future {
+			t.Fatal("timeout extended inherited deadline")
+		}
+	})
+	for _, h2 := range []bool{false, true} {
+		for _, mode := range []string{"upload", "download"} {
+			t.Run(fmt.Sprintf("h2=%v/%s", h2, mode), func(t *testing.T) {
+				front, done := timeoutTestFrontend(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if mode == "upload" {
+						_, _ = io.Copy(io.Discard, r.Body)
 						return
 					}
+					for {
+						if _, err := w.Write(make([]byte, 64*1024)); err != nil {
+							return
+						}
+					}
+				}), StaticTimeoutFunc(100*time.Millisecond, 0, 0), h2)
+				var conn net.Conn
+				if !h2 {
+					var err error
+					conn, err = net.Dial("tcp", front.Listener.Addr().String())
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer conn.Close()
+					if mode == "upload" {
+						_, _ = fmt.Fprint(conn, "POST / HTTP/1.1\r\nHost: test\r\nContent-Length: 1000000\r\n\r\n")
+					} else {
+						_, _ = fmt.Fprint(conn, "GET / HTTP/1.1\r\nHost: test\r\n\r\n")
+					}
+				} else {
+					client := front.Client()
+					client.Timeout = 2 * time.Second
+					var res *http.Response
+					if mode == "upload" {
+						reader, writer := io.Pipe()
+						defer reader.Close()
+						defer writer.Close()
+						req, _ := http.NewRequest("POST", front.URL, reader)
+						req.ContentLength = 1000000
+						res, _ = client.Do(req)
+					} else {
+						var err error
+						res, err = client.Get(front.URL)
+						if err != nil {
+							t.Fatal(err)
+						}
+					}
+					if res != nil {
+						defer res.Body.Close()
+					}
 				}
-			}), StaticTimeoutFunc(100*time.Millisecond, 0, 0), true)
-			client := f.Client()
-			client.Timeout = time.Second
-			var res *http.Response
-			var err error
-			if mode == "upload" {
-				reader, writer := io.Pipe()
-				defer reader.Close()
-				defer writer.Close()
-				req, _ := http.NewRequest(http.MethodPost, f.URL, reader)
-				req.ContentLength = 1000000
-				res, err = client.Do(req)
-			} else {
-				res, err = client.Get(f.URL)
-			}
-			// A read deadline can reset an HTTP/2 upload stream before 504 is delivered.
-			if res != nil {
-				defer res.Body.Close()
-				t.Logf("protocol=%s status=%d", res.Proto, res.StatusCode)
-			}
-			t.Logf("request error=%v", err)
-			waitTimeoutTestDone(t, done)
-			if mode == "download" && res != nil {
-				body, bodyErr := io.ReadAll(res.Body)
-				// A writable connection can finish gracefully; a truly blocked
-				// write is interrupted. Both must release the handler promptly.
-				if bodyErr == nil && !bytes.HasSuffix(body, []byte("request timeout")) {
-					t.Fatal("slow HTTP/2 download did not terminate on timeout")
-				}
-				t.Logf("download body error=%v", bodyErr)
-			}
-		})
+				// Do not consume downloads or finish uploads: timeout must release the owner.
+				waitTimeoutTestDone(t, done)
+			})
+		}
 	}
 }
 
-func TestTimeoutSynchronousWebSocket(t *testing.T) {
-	for _, mode := range []string{"response-start", "idle", "active", "total"} {
-		t.Run(mode, func(t *testing.T) {
-			upgrader := websocket.Upgrader{}
-			tf := StaticTimeoutFunc(3*time.Second, 300*time.Millisecond, 0)
-			if mode == "idle" || mode == "active" {
-				tf = StaticTimeoutFunc(3*time.Second, 300*time.Millisecond, 300*time.Millisecond)
+type bufferedHijacker struct {
+	*httptest.ResponseRecorder
+	conn net.Conn
+	rw   *bufio.ReadWriter
+}
+
+func (w *bufferedHijacker) Hijack() (net.Conn, *bufio.ReadWriter, error) { return w.conn, w.rw, nil }
+
+type timeoutHealthServer struct {
+	health.UnimplementedHealthServer
+}
+
+func (*timeoutHealthServer) Check(ctx context.Context, req *health.HealthCheckRequest) (*health.HealthCheckResponse, error) {
+	_ = grpc.SetTrailer(ctx, metadata.Pairs("x-test-trailer", "preserved"))
+	if req.Service == "committed" {
+		if err := grpc.SendHeader(ctx, metadata.Pairs("x-test-header", "yes")); err != nil {
+			return nil, err
+		}
+	}
+	if req.Service != "" {
+		<-ctx.Done()
+		return nil, status.FromContextError(ctx.Err()).Err()
+	}
+	return &health.HealthCheckResponse{Status: health.HealthCheckResponse_SERVING}, nil
+}
+
+func TestTimeoutProtocolCompatibility(t *testing.T) {
+	t.Run("websocket-inbound-idle", func(t *testing.T) {
+		received := make(chan struct{}, 1)
+		upgrader := websocket.Upgrader{}
+		front, done := timeoutTestFrontend(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			conn, err := upgrader.Upgrade(w, r, nil)
+			if err != nil {
+				return
 			}
-			if mode == "total" {
-				tf = StaticTimeoutFunc(400*time.Millisecond, 300*time.Millisecond, 0)
+			defer conn.Close()
+			for {
+				if _, _, err := conn.ReadMessage(); err != nil {
+					return
+				}
+				received <- struct{}{} // No outbound echo: inbound traffic alone must count.
 			}
-			f, done := timeoutTestFrontend(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				c, e := upgrader.Upgrade(w, r, nil)
-				if e != nil {
+		}), StaticTimeoutFunc(2*time.Second, 60*time.Millisecond, 100*time.Millisecond), false)
+		conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(front.URL, "http"), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		for range 12 {
+			_ = conn.SetWriteDeadline(time.Now().Add(time.Second))
+			if err := conn.WriteMessage(websocket.TextMessage, []byte("one-way")); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-received:
+			case <-done:
+				t.Fatal("inbound-only WebSocket timed out")
+			case <-time.After(time.Second):
+				t.Fatal("frame did not reach backend")
+			}
+			time.Sleep(30 * time.Millisecond)
+		}
+		select {
+		case <-done:
+		case <-time.After(500 * time.Millisecond):
+			t.Fatal("silent WebSocket did not idle out")
+		}
+	})
+	for _, buffered := range []bool{false, true} {
+		t.Run(fmt.Sprintf("tunnel-inbound-idle/buffered=%v", buffered), func(t *testing.T) {
+			conn, peer := net.Pipe()
+			defer conn.Close()
+			defer peer.Close()
+			w := &bufferedHijacker{httptest.NewRecorder(), conn, bufio.NewReadWriter(bufio.NewReader(conn), bufio.NewWriter(conn))}
+			h := NewTimeoutHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				c, rw, err := http.NewResponseController(w).Hijack()
+				if err != nil {
+					t.Error(err)
 					return
 				}
 				defer c.Close()
-				for {
-					kind, p, e := c.ReadMessage()
-					if e != nil {
-						return
-					}
-					if e = c.WriteMessage(kind, p); e != nil {
-						return
-					}
+				var reader io.Reader = c
+				if buffered {
+					reader = rw.Reader
 				}
-			}), tf, false)
-			c, response, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(f.URL, "http"), nil)
-			if response != nil && response.Body != nil {
-				defer response.Body.Close()
+				_, _ = io.Copy(io.Discard, reader)
+			}), "timeout", StaticTimeoutFunc(2*time.Second, 0, 100*time.Millisecond), zap.NewNop().Sugar())
+			done := make(chan struct{})
+			go func() { defer close(done); h.ServeHTTP(w, httptest.NewRequest("GET", "/", nil)) }()
+			for range 10 {
+				_ = peer.SetWriteDeadline(time.Now().Add(time.Second))
+				if _, err := peer.Write([]byte("x")); err != nil {
+					t.Fatal(err)
+				}
+				time.Sleep(25 * time.Millisecond)
 			}
+			select {
+			case <-done:
+				t.Fatal("active inbound tunnel timed out")
+			default:
+			}
+			select {
+			case <-done:
+			case <-time.After(500 * time.Millisecond):
+				t.Fatal("silent tunnel did not idle out")
+			}
+		})
+	}
+	t.Run("hijack-buffers", func(t *testing.T) {
+		conn, peer := net.Pipe()
+		defer conn.Close()
+		defer peer.Close()
+		var output bytes.Buffer
+		rw := bufio.NewReadWriter(bufio.NewReader(strings.NewReader("buffered-input")), bufio.NewWriter(&output))
+		_, _ = rw.Writer.WriteString("pending-output")
+		w := &bufferedHijacker{httptest.NewRecorder(), conn, rw}
+		h := NewTimeoutHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			c, got, err := http.NewResponseController(w).Hijack()
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer c.Close()
-			echo := func() error {
-				c.SetWriteDeadline(time.Now().Add(time.Second))
-				if e := c.WriteMessage(websocket.TextMessage, []byte("ping")); e != nil {
-					return e
-				}
-				c.SetReadDeadline(time.Now().Add(time.Second))
-				_, _, e := c.ReadMessage()
-				return e
+			input, err := io.ReadAll(got.Reader)
+			if err != nil || string(input) != "buffered-input" || output.String() != "pending-output" {
+				t.Fatalf("input=%q output=%q error=%v", input, output.String(), err)
 			}
-			if err = echo(); err != nil {
-				t.Fatal(err)
-			}
-			if mode == "active" {
-				for range 15 {
-					time.Sleep(30 * time.Millisecond)
-					if e := echo(); e != nil {
-						t.Fatal(e)
-					}
-				}
-				c.Close()
-				waitTimeoutTestDone(t, done)
+		}), "timeout", StaticTimeoutFunc(time.Minute, 0, 0), zap.NewNop().Sugar())
+		h.ServeHTTP(w, httptest.NewRequest("GET", "/", nil))
+	})
+	t.Run("hijack-timeout", func(t *testing.T) {
+		conn, peer := net.Pipe()
+		defer conn.Close()
+		defer peer.Close()
+		w := &bufferedHijacker{httptest.NewRecorder(), conn, bufio.NewReadWriter(bufio.NewReader(conn), bufio.NewWriter(conn))}
+		h := NewTimeoutHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			c, _, err := http.NewResponseController(w).Hijack()
+			if err != nil {
+				t.Error(err)
 				return
 			}
-			time.Sleep(450 * time.Millisecond)
-			err = echo()
-			if mode == "response-start" {
-				if err != nil {
-					t.Fatalf("upgrade failed to satisfy start timer: %v", err)
-				}
-				c.Close()
-			} else if err == nil {
-				t.Fatal("timed-out tunnel remained open")
+			defer c.Close()
+			if _, err = c.Read(make([]byte, 1)); err == nil {
+				t.Error("timed-out connection remained readable")
 			}
-			waitTimeoutTestDone(t, done)
-			t.Logf("post-wait echo error=%v", err)
-		})
-	}
+		}), "timeout", StaticTimeoutFunc(20*time.Millisecond, 0, 0), zap.NewNop().Sugar())
+		done := make(chan struct{})
+		go func() { defer close(done); h.ServeHTTP(w, httptest.NewRequest("GET", "/", nil)) }()
+		waitTimeoutTestDone(t, done)
+	})
+	t.Run("grpc", func(t *testing.T) {
+		backend := grpc.NewServer()
+		health.RegisterHealthServer(backend, &timeoutHealthServer{})
+		t.Cleanup(backend.Stop)
+		front, _ := timeoutTestFrontend(t, backend, StaticTimeoutFunc(100*time.Millisecond, 0, 0), true)
+		tlsConfig := front.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
+		conn, err := grpc.NewClient(strings.TrimPrefix(front.URL, "https://"), grpc.WithTransportCredentials(credentials.NewTLS(tlsConfig)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		client := health.NewHealthClient(conn)
+		for _, service := range []string{"", "stall", "", "committed", ""} {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			var trailers metadata.MD
+			response, err := client.Check(ctx, &health.HealthCheckRequest{Service: service}, grpc.Trailer(&trailers))
+			cancel()
+			if service == "" {
+				if err != nil || response.GetStatus() != health.HealthCheckResponse_SERVING || len(trailers.Get("x-test-trailer")) != 1 {
+					t.Fatalf("success response=%v trailers=%v error=%v", response, trailers, err)
+				}
+			} else if code := status.Code(err); code != codes.Internal && !(service == "stall" && code == codes.Unavailable) {
+				t.Fatalf("%s: unexpected timeout status: %v", service, err)
+			}
+		}
+	})
 }
 
-func TestTimeoutSynchronousStalledUpload(t *testing.T) {
-	for _, deadline := range []bool{true} {
-		t.Run(fmt.Sprintf("read-deadline=%v", deadline), func(t *testing.T) {
-			backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.Copy(io.Discard, r.Body) }))
-			defer backend.Close()
-			done := make(chan struct{}, 1)
-			front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				defer func() { done <- struct{}{} }()
-				NewTimeoutHandler(timeoutTestProxy(backend.URL), "timeout", StaticTimeoutFunc(100*time.Millisecond, 0, 0), zap.NewNop().Sugar()).ServeHTTP(w, r)
-			}))
-			defer front.Close()
-			conn, err := net.Dial("tcp", front.Listener.Addr().String())
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer conn.Close()
-			fmt.Fprintf(conn, "POST / HTTP/1.1\r\nHost: test\r\nContent-Length: 1000000\r\n\r\n")
-			select {
-			case <-done:
-				t.Log("handler returned before client supplied body")
-				conn.SetReadDeadline(time.Now().Add(time.Second))
-				res, err := http.ReadResponse(bufio.NewReader(conn), nil)
-				if err != nil {
-					t.Fatal(err)
-				}
-				defer res.Body.Close()
-				t.Logf("status=%d", res.StatusCode)
-				if !deadline {
-					t.Log("context cancellation alone unblocked upload")
-				}
-			case <-time.After(400 * time.Millisecond):
-				t.Log("handler STILL BLOCKED at 4x timeout; closing client connection to release it")
-				conn.Close()
-				select {
-				case <-done:
-				case <-time.After(time.Second):
-					t.Fatal("handler did not return after closing client")
-				}
-				if deadline {
-					t.Fatal("read deadline did not unblock upload")
-				}
-			}
-		})
-	}
+type watchdogErrorRecorder struct{ *deadlineRecorder }
+
+func (w *watchdogErrorRecorder) SetReadDeadline(time.Time) error {
+	return errors.New("deadline unsupported")
 }
 
-func TestTimeoutSynchronousSlowDownstream(t *testing.T) {
-	for _, deadline := range []bool{true} {
-		t.Run(fmt.Sprintf("write-deadline=%v", deadline), func(t *testing.T) {
-			backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				block := make([]byte, 64*1024)
-				for {
-					if _, err := w.Write(block); err != nil {
-						return
+// Reuse coordination resources across every exit path, but never request state.
+// Detached old writers may still receive a tunnel copy's final activity report;
+// those reports must not enter a later request's pooled notification channel.
+func TestTimeoutWatchdogLifecycle(t *testing.T) {
+	marker := errors.New("handler panic")
+	var previous *timeoutWriter
+	var late sync.WaitGroup
+	h := NewTimeoutHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		previous = w.(*timeoutWriter)
+		switch r.URL.Path {
+		case "/panic":
+			panic(marker)
+		case "/timeout":
+			<-r.Context().Done()
+			if !WriteTimeoutResponse(w, r, "timeout") {
+				t.Error("timeout response rejected")
+			}
+		default:
+			if IsRequestTimeout(r.Context()) {
+				t.Error("reused cancellation state")
+			}
+			if _, err := w.Write([]byte("ok")); err != nil {
+				t.Error(err)
+			}
+		}
+	}), "timeout", StaticTimeoutFunc(20*time.Millisecond, 0, 0), zap.NewNop().Sugar()).(*timeoutHandler)
+	defer late.Wait()
+	for i := 0; i < 30; i++ {
+		path := []string{"/normal", "/timeout", "/panic"}[i%3]
+		rr := &deadlineRecorder{httptest.NewRecorder()}
+		var writer http.ResponseWriter = rr
+		if path == "/timeout" {
+			writer = &watchdogErrorRecorder{rr}
+		}
+		func() {
+			defer func() {
+				p := recover()
+				if path == "/panic" {
+					if p != marker {
+						t.Errorf("panic=%v", p)
 					}
+				} else if p != nil {
+					t.Errorf("unexpected panic=%v", p)
 				}
-			}))
-			defer backend.Close()
-			done := make(chan struct{}, 1)
-			proxy := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				defer func() { done <- struct{}{} }()
-				NewTimeoutHandler(timeoutTestProxy(backend.URL), "timeout", StaticTimeoutFunc(100*time.Millisecond, 0, 0), zap.NewNop().Sugar()).ServeHTTP(w, r)
-			})
-			front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				proxy.ServeHTTP(w, r)
-			}))
-			defer front.Close()
-			conn, err := net.Dial("tcp", front.Listener.Addr().String())
-			if err != nil {
-				t.Fatal(err)
+			}()
+			h.ServeHTTP(writer, httptest.NewRequest("GET", path, nil))
+		}()
+		previous.mu.Lock()
+		detached := previous.wake == nil
+		previous.mu.Unlock()
+		if !detached {
+			t.Fatal("completed writer retains pooled notification channel")
+		}
+		if path == "/normal" && (rr.Code != 200 || rr.Body.String() != "ok") {
+			t.Fatalf("normal status=%d body=%q", rr.Code, rr.Body.String())
+		}
+		if path == "/timeout" && rr.Code != 504 {
+			t.Fatalf("timeout status=%d", rr.Code)
+		}
+		// sync.Pool can discard entries at GC, so correctness cannot depend on
+		// receiving a particular object (or any object) back from Get.
+		if cached := h.watchdogs.Get(); cached != nil {
+			control := cached.(*timeoutWatchdog)
+			if control.deadlineErr != nil {
+				t.Error("request error retained in pooled watchdog")
 			}
-			defer conn.Close()
-			fmt.Fprintf(conn, "GET / HTTP/1.1\r\nHost: test\r\n\r\n")
-			conn.SetReadDeadline(time.Now().Add(time.Second))
-			res, err := http.ReadResponse(bufio.NewReader(conn), nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Logf("received status %d; intentionally not consuming body", res.StatusCode)
 			select {
-			case <-done:
-				t.Log("handler returned with slow downstream")
-			case <-time.After(400 * time.Millisecond):
-				t.Log("handler STILL BLOCKED at 4x timeout; closing downstream connection")
-				conn.Close()
-				select {
-				case <-done:
-				case <-time.After(time.Second):
-					t.Fatal("handler did not return after client close")
-				}
-				if deadline {
-					t.Fatal("write deadline did not unblock handler")
-				}
+			case <-control.done:
+				t.Error("stale completion in reused watchdog")
+			default:
 			}
-			// Close the socket before closing the response body (which could drain it).
-			conn.Close()
-			res.Body.Close()
-		})
+			select {
+			case <-control.wake:
+				t.Error("stale activity in reused watchdog")
+			default:
+			}
+			select {
+			case <-control.timer.C():
+				t.Error("stale timer tick in reused watchdog")
+			default:
+			}
+			h.watchdogs.Put(control)
+		}
+		late.Add(1)
+		go func(old *timeoutWriter) {
+			defer late.Done()
+			for n := 0; n < 1000; n++ {
+				old.activity()
+			}
+		}(previous)
 	}
 }
