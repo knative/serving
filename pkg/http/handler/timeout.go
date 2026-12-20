@@ -45,14 +45,14 @@ type timeoutHandler struct {
 	watchdogs sync.Pool
 }
 
-type requestTimeout string
+type requestTimeoutError string
 
-func (e requestTimeout) Error() string        { return string(e) + " timeout" }
-func (e requestTimeout) Is(target error) bool { return target == context.DeadlineExceeded }
+func (e requestTimeoutError) Error() string        { return string(e) + " timeout" }
+func (e requestTimeoutError) Is(target error) bool { return target == context.DeadlineExceeded }
 
 // IsRequestTimeout distinguishes our timeout from cancellation by another owner.
 func IsRequestTimeout(ctx context.Context) bool {
-	var timeout requestTimeout
+	var timeout requestTimeoutError
 	return errors.As(context.Cause(ctx), &timeout)
 }
 

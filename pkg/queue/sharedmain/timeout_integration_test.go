@@ -78,7 +78,7 @@ func testTimeoutProductionChain(t *testing.T) {
 	}
 	defer res.Body.Close()
 	io.ReadAll(res.Body)
-	if res.StatusCode != 504 {
+	if res.StatusCode != http.StatusGatewayTimeout {
 		t.Fatalf("status=%d", res.StatusCode)
 	}
 	assertTimeoutMetric(t, reader, 504)
@@ -206,6 +206,7 @@ func testTimeoutAppMetricDuration(t *testing.T) {
 	if err = reader.Collect(context.Background(), &rm); err != nil {
 		t.Fatal(err)
 	}
+	found := false
 	for _, scope := range rm.ScopeMetrics {
 		for _, m := range scope.Metrics {
 			if h, ok := m.Data.(metricdata.Histogram[float64]); ok {
@@ -214,12 +215,14 @@ func testTimeoutAppMetricDuration(t *testing.T) {
 						t.Fatalf("app metric included queue wait: %f seconds", p.Sum)
 					}
 					t.Logf("end-to-end=%s app duration=%f seconds", time.Since(start), p.Sum)
-					return
+					found = true
 				}
 			}
 		}
 	}
-	t.Fatal("app duration histogram missing")
+	if !found {
+		t.Fatal("app duration histogram missing")
+	}
 }
 
 func TestTimeoutProductionChain(t *testing.T) {

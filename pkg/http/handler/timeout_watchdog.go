@@ -45,7 +45,7 @@ type timeoutSettings struct {
 
 type timeoutDecision struct {
 	deadline time.Time
-	cause    requestTimeout
+	cause    requestTimeoutError
 	expired  bool
 	finished bool
 }
@@ -138,7 +138,7 @@ func (h *timeoutHandler) nextTimeout(writer *timeoutWriter, settings timeoutSett
 	return decision
 }
 
-func (d *timeoutDecision) consider(deadline time.Time, cause requestTimeout) {
+func (d *timeoutDecision) consider(deadline time.Time, cause requestTimeoutError) {
 	if d.deadline.IsZero() || deadline.Before(d.deadline) {
 		d.deadline = deadline
 		d.cause = cause

@@ -24,8 +24,6 @@ import (
 	"net/url"
 	"time"
 
-	"go.uber.org/zap"
-	"k8s.io/utils/clock"
 	pkgnet "knative.dev/pkg/network"
 )
 
@@ -47,9 +45,6 @@ func timeoutTestProxy(target string) *httputil.ReverseProxy {
 		http.Error(w, err.Error(), http.StatusBadGateway)
 	}
 	return proxy
-}
-func timeoutTestHandlerWithClock(h http.Handler, msg string, tf TimeoutFunc, log *zap.SugaredLogger, c clock.Clock) http.Handler {
-	return &timeoutHandler{handler: h, body: msg, timeoutFunc: tf, logger: log, clock: c}
 }
 
 // The fake-clock tests exercise cancellation and timer cleanup independently of

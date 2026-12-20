@@ -118,7 +118,7 @@ func TestTimeoutWriterLifetime(t *testing.T) {
 					body, readErr := io.ReadAll(res.Body)
 					if readErr != nil {
 						err = readErr
-					} else if res.StatusCode != 504 || string(body) != "timeout" {
+					} else if res.StatusCode != http.StatusGatewayTimeout || string(body) != "timeout" {
 						err = fmt.Errorf("status=%d body=%q", res.StatusCode, body)
 					}
 				}
@@ -212,6 +212,7 @@ func (w *timeoutDeadlineWriter) SetWriteDeadline(d time.Time) error {
 	}
 	return nil
 }
+
 func (w *timeoutDeadlineWriter) Write(p []byte) (int, error) {
 	if w.release == nil {
 		return w.ResponseRecorder.Write(p)
@@ -230,7 +231,7 @@ func (w *timeoutDeadlineWriter) FlushError() error {
 func TestTimeoutIOInterruption(t *testing.T) {
 	t.Run("normal-deadlines", func(t *testing.T) {
 		w := &timeoutDeadlineWriter{ResponseRecorder: httptest.NewRecorder()}
-		NewTimeoutHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte("ok")) }), "timeout", StaticTimeoutFunc(time.Minute, 0, 0), zap.NewNop().Sugar()).ServeHTTP(w, httptest.NewRequest("GET", "/", nil))
+		NewTimeoutHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte("ok")) }), "timeout", StaticTimeoutFunc(time.Minute, 0, 0), zap.NewNop().Sugar()).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/", nil))
 		if w.calls != 0 {
 			t.Fatalf("normal request changed deadlines %d times", w.calls)
 		}
@@ -242,11 +243,11 @@ func TestTimeoutIOInterruption(t *testing.T) {
 		go func() {
 			defer close(done)
 			defer func() {
-				if p := recover(); p != http.ErrAbortHandler {
+				if p, ok := recover().(error); !ok || !errors.Is(p, http.ErrAbortHandler) {
 					t.Errorf("panic=%v", p)
 				}
 			}()
-			h.ServeHTTP(w, httptest.NewRequest("GET", "/", nil))
+			h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/", nil))
 		}()
 		waitTimeoutTestDone(t, done)
 		if w.future {
@@ -288,7 +289,7 @@ func TestTimeoutIOInterruption(t *testing.T) {
 						reader, writer := io.Pipe()
 						defer reader.Close()
 						defer writer.Close()
-						req, _ := http.NewRequest("POST", front.URL, reader)
+						req, _ := http.NewRequest(http.MethodPost, front.URL, reader)
 						req.ContentLength = 1000000
 						res, _ = client.Do(req)
 					} else {
@@ -352,7 +353,10 @@ func TestTimeoutProtocolCompatibility(t *testing.T) {
 				received <- struct{}{} // No outbound echo: inbound traffic alone must count.
 			}
 		}), StaticTimeoutFunc(2*time.Second, 60*time.Millisecond, 100*time.Millisecond), false)
-		conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(front.URL, "http"), nil)
+		conn, response, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(front.URL, "http"), nil)
+		if response != nil {
+			defer response.Body.Close()
+		}
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -397,7 +401,7 @@ func TestTimeoutProtocolCompatibility(t *testing.T) {
 				_, _ = io.Copy(io.Discard, reader)
 			}), "timeout", StaticTimeoutFunc(2*time.Second, 0, 100*time.Millisecond), zap.NewNop().Sugar())
 			done := make(chan struct{})
-			go func() { defer close(done); h.ServeHTTP(w, httptest.NewRequest("GET", "/", nil)) }()
+			go func() { defer close(done); h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/", nil)) }()
 			for range 10 {
 				_ = peer.SetWriteDeadline(time.Now().Add(time.Second))
 				if _, err := peer.Write([]byte("x")); err != nil {
@@ -436,7 +440,7 @@ func TestTimeoutProtocolCompatibility(t *testing.T) {
 				t.Fatalf("input=%q output=%q error=%v", input, output.String(), err)
 			}
 		}), "timeout", StaticTimeoutFunc(time.Minute, 0, 0), zap.NewNop().Sugar())
-		h.ServeHTTP(w, httptest.NewRequest("GET", "/", nil))
+		h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/", nil))
 	})
 	t.Run("hijack-timeout", func(t *testing.T) {
 		conn, peer := net.Pipe()
@@ -455,7 +459,7 @@ func TestTimeoutProtocolCompatibility(t *testing.T) {
 			}
 		}), "timeout", StaticTimeoutFunc(20*time.Millisecond, 0, 0), zap.NewNop().Sugar())
 		done := make(chan struct{})
-		go func() { defer close(done); h.ServeHTTP(w, httptest.NewRequest("GET", "/", nil)) }()
+		go func() { defer close(done); h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/", nil)) }()
 		waitTimeoutTestDone(t, done)
 	})
 	t.Run("grpc", func(t *testing.T) {
@@ -479,7 +483,7 @@ func TestTimeoutProtocolCompatibility(t *testing.T) {
 				if err != nil || response.GetStatus() != health.HealthCheckResponse_SERVING || len(trailers.Get("x-test-trailer")) != 1 {
 					t.Fatalf("success response=%v trailers=%v error=%v", response, trailers, err)
 				}
-			} else if code := status.Code(err); code != codes.Internal && !(service == "stall" && code == codes.Unavailable) {
+			} else if code := status.Code(err); code != codes.Internal && (service != "stall" || code != codes.Unavailable) {
 				t.Fatalf("%s: unexpected timeout status: %v", service, err)
 			}
 		}
@@ -519,7 +523,7 @@ func TestTimeoutWatchdogLifecycle(t *testing.T) {
 		}
 	}), "timeout", StaticTimeoutFunc(20*time.Millisecond, 0, 0), zap.NewNop().Sugar()).(*timeoutHandler)
 	defer late.Wait()
-	for i := 0; i < 30; i++ {
+	for i := range 30 {
 		path := []string{"/normal", "/timeout", "/panic"}[i%3]
 		rr := &deadlineRecorder{httptest.NewRecorder()}
 		var writer http.ResponseWriter = rr
@@ -530,14 +534,14 @@ func TestTimeoutWatchdogLifecycle(t *testing.T) {
 			defer func() {
 				p := recover()
 				if path == "/panic" {
-					if p != marker {
+					if err, ok := p.(error); !ok || !errors.Is(err, marker) {
 						t.Errorf("panic=%v", p)
 					}
 				} else if p != nil {
 					t.Errorf("unexpected panic=%v", p)
 				}
 			}()
-			h.ServeHTTP(writer, httptest.NewRequest("GET", path, nil))
+			h.ServeHTTP(writer, httptest.NewRequest(http.MethodGet, path, nil))
 		}()
 		previous.mu.Lock()
 		detached := previous.wake == nil
@@ -578,7 +582,7 @@ func TestTimeoutWatchdogLifecycle(t *testing.T) {
 		late.Add(1)
 		go func(old *timeoutWriter) {
 			defer late.Done()
-			for n := 0; n < 1000; n++ {
+			for range 1000 {
 				old.activity()
 			}
 		}(previous)
