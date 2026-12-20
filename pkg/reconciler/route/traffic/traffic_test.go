@@ -1197,8 +1197,8 @@ func TestBuildTraffic_LatestReadyRevisionFailed_NewRevisionPending(t *testing.T)
 	newerRev := testRevForConfig(config, "my-config-newer-rev")
 	// newerRev is still Unknown (not yet ready, not yet failed)
 
-	config.Status.SetLatestReadyRevisionName(failedRev.Name)   // LRR = failed rev
-	config.Status.SetLatestCreatedRevisionName(newerRev.Name)  // LCR = new (pending) rev
+	config.Status.SetLatestReadyRevisionName(failedRev.Name)  // LRR = failed rev
+	config.Status.SetLatestCreatedRevisionName(newerRev.Name) // LCR = new (pending) rev
 	// At this point, Config.Ready is Unknown (LRR != LCR)
 
 	// Register both in the informer
@@ -1225,8 +1225,46 @@ func TestBuildTraffic_LatestReadyRevisionFailed_NewRevisionPending(t *testing.T)
 		t.Fatalf("Expected a TargetError, got %v", err)
 	}
 	if targetErr.IsFailure() {
-		t.Errorf("Expected IsFailure()=false (transient), got IsFailure()=true (permanent). "+
+		t.Errorf("Expected IsFailure()=false (transient), got IsFailure()=true (permanent). " +
 			"This would cause the Route to get permanently stuck. See https://github.com/knative/serving/issues/16698")
+	}
+}
+
+// TestBuildTraffic_LatestReadyRevisionFailed_NewRevisionFailed tests that when
+// both the LatestReadyRevision and the newer LatestCreatedRevision have failed,
+// the route is still reported as a permanent failure.
+func TestBuildTraffic_LatestReadyRevisionFailed_NewRevisionFailed(t *testing.T) {
+	config := testConfig("my-config")
+	failedRev := testRevForConfig(config, "my-config-failed-rev")
+	failedRev.Status.MarkContainerHealthyFalse(v1.ReasonContainerMissing, "image pull error")
+
+	newerRev := testRevForConfig(config, "my-config-newer-rev")
+	newerRev.Status.MarkContainerHealthyFalse(v1.ReasonContainerMissing, "image pull error")
+
+	config.Status.SetLatestReadyRevisionName(failedRev.Name)
+	config.Status.SetLatestCreatedRevisionName(newerRev.Name)
+	config.Status.MarkLatestCreatedFailed(newerRev.Name, "image pull error")
+
+	servingClient := fakeclientset.NewSimpleClientset()
+	servingInformer := informers.NewSharedInformerFactory(servingClient, 0)
+	configInformer := servingInformer.Serving().V1().Configurations()
+	revInformer := servingInformer.Serving().V1().Revisions()
+	configInformer.Informer().GetIndexer().Add(config)
+	revInformer.Informer().GetIndexer().Add(failedRev)
+	revInformer.Informer().GetIndexer().Add(newerRev)
+
+	_, err := BuildTrafficConfiguration(configInformer.Lister(), revInformer.Lister(),
+		testRouteWithTrafficTargets(WithSpecTraffic(v1.TrafficTarget{
+			ConfigurationName: config.Name,
+			Percent:           ptr.Int64(100),
+		})))
+
+	var targetErr TargetError
+	if !errors.As(err, &targetErr) {
+		t.Fatalf("Expected a TargetError, got %v", err)
+	}
+	if !targetErr.IsFailure() {
+		t.Error("Expected IsFailure()=true when the latest created revision has also failed, got false")
 	}
 }
 
