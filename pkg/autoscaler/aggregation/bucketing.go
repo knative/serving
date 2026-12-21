@@ -24,6 +24,17 @@ import (
 	"github.com/davecgh/go-spew/spew"
 )
 
+var windowTimeReference = time.Now()
+
+// WindowTime maps local monotonic readings onto a fixed wall-clock reference
+// before bucket calculations discard the monotonic reading. Wall-only times
+// retain their original value.
+func WindowTime(tm time.Time) time.Time {
+	wall := tm.Round(0)
+	wallElapsed := wall.Sub(windowTimeReference)
+	return wall.Add(tm.Sub(windowTimeReference) - wallElapsed)
+}
+
 type (
 	// TimedFloat64Buckets keeps buckets that have been collected at a certain time.
 	TimedFloat64Buckets struct {
@@ -116,7 +127,7 @@ func NewWeightedFloat64Buckets(window, granularity time.Duration) *WeightedFloat
 
 // IsEmpty returns true if no data has been recorded for the `window` period.
 func (t *TimedFloat64Buckets) IsEmpty(now time.Time) bool {
-	now = now.Truncate(t.granularity)
+	now = WindowTime(now).Truncate(t.granularity)
 	t.bucketsMutex.RLock()
 	defer t.bucketsMutex.RUnlock()
 	return t.isEmptyLocked(now)
@@ -150,7 +161,7 @@ const (
 // If we reverse the data to [5, 5, 10, 10] the simple average would remain the same,
 // but this one would change to 9.072.
 func (t *WeightedFloat64Buckets) WindowAverage(now time.Time) float64 {
-	now = now.Truncate(t.granularity)
+	now = WindowTime(now).Truncate(t.granularity)
 	t.bucketsMutex.RLock()
 	defer t.bucketsMutex.RUnlock()
 	if t.isEmptyLocked(now) {
@@ -199,7 +210,7 @@ func (t *WeightedFloat64Buckets) WindowAverage(now time.Time) float64 {
 // window length, the missing data is assumed to be 0 and the average is over
 // the whole window length inclusive of the missing data.
 func (t *TimedFloat64Buckets) WindowAverage(now time.Time) float64 {
-	now = now.Truncate(t.granularity)
+	now = WindowTime(now).Truncate(t.granularity)
 	t.bucketsMutex.RLock()
 	defer t.bucketsMutex.RUnlock()
 	switch d := now.Sub(t.lastWrite); {
@@ -247,6 +258,7 @@ func (t *TimedFloat64Buckets) timeToIndex(tm time.Time) int {
 // meaning the WindowAverage will be of a partial window until enough data is
 // received to fill it again.
 func (t *TimedFloat64Buckets) Record(now time.Time, value float64) {
+	now = WindowTime(now)
 	bucketTime := now.Truncate(t.granularity)
 
 	t.bucketsMutex.Lock()
@@ -331,7 +343,7 @@ func (t *TimedFloat64Buckets) ResizeWindow(w time.Duration) {
 	defer t.bucketsMutex.Unlock()
 	// If we had written any data within `window` time, then exercise the O(N)
 	// copy algorithm. Otherwise, just assign zeroes.
-	if time.Now().Truncate(t.granularity).Sub(t.lastWrite) <= t.window {
+	if WindowTime(time.Now()).Truncate(t.granularity).Sub(t.lastWrite) <= t.window {
 		// If the window is shrinking, then we need to copy only
 		// `newBuckets` buckets.
 		oldNumBuckets := len(t.buckets)

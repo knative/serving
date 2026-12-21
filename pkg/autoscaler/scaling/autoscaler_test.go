@@ -21,6 +21,7 @@ import (
 	"math"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/google/go-cmp/cmp"
 	"go.opentelemetry.io/otel/attribute"
@@ -31,6 +32,8 @@ import (
 
 	logtesting "knative.dev/pkg/logging/testing"
 	"knative.dev/pkg/observability/metrics/metricstest"
+	"knative.dev/serving/pkg/autoscaler/aggregation"
+	"knative.dev/serving/pkg/autoscaler/aggregation/max"
 	"knative.dev/serving/pkg/autoscaler/metrics"
 	"knative.dev/serving/pkg/resources"
 )
@@ -1067,4 +1070,63 @@ func concurrencyDataPoints(attrs attribute.Set, isPanic bool, pods int64, ebc, s
 			},
 		},
 	}
+}
+
+func TestWindowAverageAfterClockStepBack(t *testing.T) {
+	start, stepped := clockStepTimes(t)
+	for _, window := range []time.Duration{6 * time.Second, time.Minute} {
+		t.Run(window.String(), func(t *testing.T) {
+			b := aggregation.NewTimedFloat64Buckets(window, time.Second)
+			for offset := -window; offset < 0; offset += time.Second {
+				b.Record(start.Add(offset), 10)
+			}
+			for elapsed := time.Duration(0); elapsed <= 5*time.Minute+window; elapsed += time.Second {
+				now := stepped.Add(elapsed)
+				b.Record(now, 50)
+				if got := b.WindowAverage(now); got <= 10 || got > 50 || (elapsed >= window-time.Second && got != 50) {
+					t.Fatalf("average at %v after clock step = %v, want an immediate rise to 50 within %v and no overshoot", elapsed, got, window)
+				}
+			}
+			// Delayed, wall-only stats contribute only inside the window.
+			last := start.Add(5*time.Minute + window)
+			b.Record(last.Add(-window).Round(0), 1000)
+			b.Record(last.Add(-window+time.Second).Round(0), float64(window/time.Second))
+			if got := b.WindowAverage(last); got != 51 {
+				t.Errorf("average with out-of-order stats = %v, want 51", got)
+			}
+		})
+	}
+}
+
+func TestScaleDownDelayAfterClockStepBack(t *testing.T) {
+	start, stepped := clockStepTimes(t)
+	w := max.NewTimeWindow(time.Minute, time.Second)
+	w.Record(start, 10)
+	w.Record(stepped.Add(59*time.Second), 1)
+	if got := w.Current(); got != 10 {
+		t.Errorf("maximum at 59s = %d, want 10", got)
+	}
+	w.Record(stepped.Add(time.Minute), 1)
+	if got := w.Current(); got != 1 {
+		t.Errorf("maximum at 60s = %d, want 1", got)
+	}
+}
+
+func clockStepTimes(t *testing.T) (time.Time, time.Time) {
+	t.Helper()
+	now := time.Now()
+	now = now.Add(500*time.Millisecond - time.Duration(now.Nanosecond()))
+	// The public time API has no way to set the two clock readings independently.
+	// Copy the monotonic field (time.Time.ext) from now into a wall-shifted copy.
+	type timeFields struct {
+		wall uint64
+		ext  int64
+		loc  *time.Location
+	}
+	shifted := now.Add(-5 * time.Minute)
+	(*timeFields)(unsafe.Pointer(&shifted)).ext = (*timeFields)(unsafe.Pointer(&now)).ext
+	if shifted.Sub(now) != 0 || now.Round(0).Sub(shifted.Round(0)) != 5*time.Minute {
+		t.Fatal("could not simulate an independent wall-clock step")
+	}
+	return now, shifted
 }
