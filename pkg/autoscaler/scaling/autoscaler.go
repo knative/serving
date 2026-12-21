@@ -99,10 +99,12 @@ func newAutoscaler(
 	// Thus, we're keeping at least the current scale until we
 	// accumulate enough data to make conscious decisions.
 	curC, err := podCounter.ReadyCount()
+	newRevision := false
 	if err != nil {
 		// This always happens on new revision creation, since decider
 		// is reconciled before SKS has even chance of creating the service/endpoints.
 		curC = 0
+		newRevision = true
 	}
 	var pt time.Time
 	if curC > 1 {
@@ -111,6 +113,15 @@ func newAutoscaler(
 		metrics.SetPanic(true)
 	} else {
 		metrics.SetPanic(false)
+	}
+
+	// Pods created due to initialScale must follow the scaleDownDelay as well,
+	// so seed the delay window with the initial scale. Otherwise, with no
+	// traffic, they would be scaled down right after the revision is ready.
+	// Only do this for a new revision (no endpoints yet), so that recreating
+	// the autoscaler for an existing revision does not hold the pods again.
+	if delayWindow != nil && newRevision && deciderSpec.InitialScale > 1 {
+		delayWindow.Record(time.Now(), deciderSpec.InitialScale)
 	}
 
 	return &autoscaler{
