@@ -115,6 +115,12 @@ func (rs *RevisionSpec) Validate(ctx context.Context) *apis.FieldError {
 	if rs.TimeoutSeconds != nil {
 		errs = errs.Also(validateTimeoutSeconds(ctx, *rs.TimeoutSeconds))
 	}
+	if rs.IdleTimeoutSeconds != nil && *rs.IdleTimeoutSeconds < 0 {
+		errs = errs.Also(apis.ErrInvalidValue(*rs.IdleTimeoutSeconds, "idleTimeoutSeconds", "must be non-negative"))
+	}
+	if rs.ResponseStartTimeoutSeconds != nil && *rs.ResponseStartTimeoutSeconds < 0 {
+		errs = errs.Also(apis.ErrInvalidValue(*rs.ResponseStartTimeoutSeconds, "responseStartTimeoutSeconds", "must be non-negative"))
+	}
 
 	if rs.ContainerConcurrency != nil {
 		errs = errs.Also(serving.ValidateContainerConcurrency(ctx, rs.ContainerConcurrency).ViaField("containerConcurrency"))
