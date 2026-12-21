@@ -63,8 +63,8 @@ func NewController(
 			&gcconfig.Config{},
 		}
 		resync := configmap.TypeFilter(configsToResync...)(func(string, interface{}) {
-			// Triggers syncs on all revisions when configuration changes.
-			impl.GlobalResync(revisionInformer.Informer())
+			// Triggers syncs on all configurations when configuration changes.
+			impl.GlobalResync(configurationInformer.Informer())
 		})
 
 		configStore := configns.NewStore(logging.WithLogger(ctx, logger.Named("config-store")), resync)
