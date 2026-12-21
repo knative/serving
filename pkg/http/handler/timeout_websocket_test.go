@@ -22,7 +22,6 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -32,8 +31,7 @@ import (
 
 func TestWebSocketResponseStartTimeoutBeforeHandshake(t *testing.T) {
 	const timeout = 500 * time.Millisecond
-	// Discard timers cached by fake-clock tests.
-	timerPool = sync.Pool{}
+	// Timers are scoped to each handler and clock.
 
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Never complete the handshake; wait for the proxy to cancel.

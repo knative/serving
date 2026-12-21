@@ -46,7 +46,7 @@ func (w *timeoutHijackWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	if w.err != nil {
 		return nil, nil, w.err
 	}
-	return w.conn, &bufio.ReadWriter{Writer: bufio.NewWriter(w.conn)}, nil
+	return w.conn, bufio.NewReadWriter(bufio.NewReader(w.conn), bufio.NewWriter(w.conn)), nil
 }
 
 func TestTimeoutWriterTracksHijackedWrites(t *testing.T) {
@@ -89,8 +89,8 @@ func TestTimeoutWriterTracksHijackedWrites(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !tw.lastWriteTime.IsZero() {
-				t.Fatal("Hijack without writing must not start the response")
+			if !tw.started || !tw.lastWriteTime.Equal(clock.Now()) {
+				t.Fatal("Successful hijack must satisfy the response-start timeout")
 			}
 			// Even a failed write attempt must update activity before network I/O.
 			err = tc.write(conn, rw, "response")
@@ -103,7 +103,7 @@ func TestTimeoutWriterTracksHijackedWrites(t *testing.T) {
 
 func TestTimeoutWriterDoesNotWriteErrorAfterHijack(t *testing.T) {
 	w := httptest.NewRecorder()
-	tw := &timeoutWriter{w: w, hijacked: true}
+	tw := &timeoutWriter{w: w, conn: &timeoutTestConn{}}
 
 	timedOut := tw.tryTimeoutAndWriteError("timeout")
 	if !timedOut {
@@ -146,7 +146,7 @@ func TestTimeoutWriterHijackErrors(t *testing.T) {
 			if rw != nil {
 				t.Fatal("Failed hijack must not return a buffered reader/writer")
 			}
-			if tw.hijacked {
+			if tw.conn != nil {
 				t.Fatal("Failed hijack must not mark the writer as hijacked")
 			}
 		})
