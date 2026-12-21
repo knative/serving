@@ -22,7 +22,7 @@ metadata:
   labels:
     app.kubernetes.io/component: net-gateway-api
     app.kubernetes.io/name: knative-serving
-    app.kubernetes.io/version: "20261130-d6b02d52"
+    app.kubernetes.io/version: "20261221-b8f1f144"
     experimental.istio.io/disable-gateway-port-translation: "true"
 spec:
   type: ClusterIP

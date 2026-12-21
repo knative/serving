@@ -20,7 +20,7 @@ metadata:
     networking.knative.dev/ingress-provider: net-gateway-api
     app.kubernetes.io/component: net-gateway-api
     app.kubernetes.io/name: knative-serving
-    app.kubernetes.io/version: "20261130-d6b02d52"
+    app.kubernetes.io/version: "20261221-b8f1f144"
 aggregationRule:
   clusterRoleSelectors:
     - matchLabels:
@@ -36,7 +36,7 @@ metadata:
     networking.knative.dev/ingress-provider: net-gateway-api
     app.kubernetes.io/component: net-gateway-api
     app.kubernetes.io/name: knative-serving
-    app.kubernetes.io/version: "20261130-d6b02d52"
+    app.kubernetes.io/version: "20261221-b8f1f144"
 rules:
   - apiGroups: ["gateway.networking.k8s.io"]
     resources: ["httproutes", "referencegrants", "referencepolicies"]
@@ -68,7 +68,7 @@ metadata:
   labels:
     networking.knative.dev/ingress-provider: net-gateway-api
     app.kubernetes.io/component: net-gateway-api
-    app.kubernetes.io/version: "20261130-d6b02d52"
+    app.kubernetes.io/version: "20261221-b8f1f144"
     app.kubernetes.io/name: knative-serving
 spec:
   replicas: 1
@@ -95,7 +95,7 @@ spec:
         - name: controller
           # This is the Go import path for the binary that is containerized
           # and substituted here.
-          image: gcr.io/knative-nightly/knative.dev/net-gateway-api/cmd/controller@sha256:c177ab907038dbf3543a2c641125795c5dc586b23f8016b37c9d41e7df59a45c
+          image: gcr.io/knative-nightly/knative.dev/net-gateway-api/cmd/controller@sha256:842c820c9b8f72337adc3e74a87ade4b85604a7cace6e007ade58ca1cefdf3bd
           resources:
             requests:
               cpu: 100m
@@ -168,7 +168,7 @@ metadata:
   labels:
     app.kubernetes.io/component: net-gateway-api
     app.kubernetes.io/name: knative-serving
-    app.kubernetes.io/version: "20261130-d6b02d52"
+    app.kubernetes.io/version: "20261221-b8f1f144"
     networking.knative.dev/ingress-provider: gateway-api
 spec:
   selector:
@@ -182,14 +182,14 @@ spec:
         role: net-gateway-api-webhook
         app.kubernetes.io/component: net-gateway-api
         app.kubernetes.io/name: knative-serving
-        app.kubernetes.io/version: "20261130-d6b02d52"
+        app.kubernetes.io/version: "20261221-b8f1f144"
     spec:
       serviceAccountName: controller
       containers:
         - name: webhook
           # This is the Go import path for the binary that is containerized
           # and substituted here.
-          image: gcr.io/knative-nightly/knative.dev/net-gateway-api/cmd/webhook@sha256:f5a528def681bc5a460627c84ecff7554721259b57955a81aa7a02329d563d99
+          image: gcr.io/knative-nightly/knative.dev/net-gateway-api/cmd/webhook@sha256:43905d1d59b9d48c0935230e778a0a2e507dd3235ffe03be922a9c146a94f2a7
           resources:
             requests:
               cpu: 20m
@@ -268,7 +268,7 @@ metadata:
   labels:
     app.kubernetes.io/component: net-gateway-api
     app.kubernetes.io/name: knative-serving
-    app.kubernetes.io/version: "20261130-d6b02d52"
+    app.kubernetes.io/version: "20261221-b8f1f144"
     networking.knative.dev/ingress-provider: gateway-api
 
 ---
@@ -295,7 +295,7 @@ metadata:
     role: net-gateway-api-webhook
     app.kubernetes.io/component: net-gateway-api
     app.kubernetes.io/name: knative-serving
-    app.kubernetes.io/version: "20261130-d6b02d52"
+    app.kubernetes.io/version: "20261221-b8f1f144"
     networking.knative.dev/ingress-provider: gateway-api
 spec:
   ports:
@@ -334,7 +334,7 @@ metadata:
   labels:
     app.kubernetes.io/component: net-gateway-api
     app.kubernetes.io/name: knative-serving
-    app.kubernetes.io/version: "20261130-d6b02d52"
+    app.kubernetes.io/version: "20261221-b8f1f144"
     networking.knative.dev/ingress-provider: gateway-api
 webhooks:
   - admissionReviewVersions:
@@ -376,7 +376,7 @@ metadata:
     networking.knative.dev/ingress-provider: net-gateway-api
     app.kubernetes.io/component: net-gateway-api
     app.kubernetes.io/name: knative-serving
-    app.kubernetes.io/version: "20261130-d6b02d52"
+    app.kubernetes.io/version: "20261221-b8f1f144"
 data:
   _example: |
     ################################
