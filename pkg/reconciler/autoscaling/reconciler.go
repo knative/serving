@@ -25,8 +25,10 @@ import (
 	nlisters "knative.dev/networking/pkg/client/listers/networking/v1alpha1"
 	"knative.dev/pkg/logging"
 	autoscalingv1alpha1 "knative.dev/serving/pkg/apis/autoscaling/v1alpha1"
+	v1 "knative.dev/serving/pkg/apis/serving/v1"
 	clientset "knative.dev/serving/pkg/client/clientset/versioned"
 	listers "knative.dev/serving/pkg/client/listers/autoscaling/v1alpha1"
+	"knative.dev/serving/pkg/reconciler"
 	"knative.dev/serving/pkg/reconciler/autoscaling/config"
 	"knative.dev/serving/pkg/reconciler/autoscaling/resources"
 	anames "knative.dev/serving/pkg/reconciler/autoscaling/resources/names"
@@ -56,6 +58,9 @@ func (c *Base) ReconcileSKS(ctx context.Context, pa *autoscalingv1alpha1.PodAuto
 		logger.Info("SKS does not exist; creating.")
 		sks = resources.MakeSKS(pa, mode, numActivators)
 		if _, err = c.NetworkingClient.NetworkingV1alpha1().ServerlessServices(sks.Namespace).Create(ctx, sks, metav1.CreateOptions{}); err != nil {
+			if reconciler.IsTerminalAPIError(err) {
+				pa.Status.MarkSKSFailed(autoscalingv1alpha1.ReasonFailedCreate, v1.ResourceFailedCreateMessage("ServerlessService", sksName, err))
+			}
 			return nil, fmt.Errorf("error creating SKS %s: %w", sksName, err)
 		}
 		logger.Info("Created SKS")
@@ -71,12 +76,27 @@ func (c *Base) ReconcileSKS(ctx context.Context, pa *autoscalingv1alpha1.PodAuto
 			want.Spec = tmpl.Spec
 			logger.Infof("SKS %s changed; reconciling, want mode: %v", sksName, want.Spec.Mode)
 			if sks, err = c.NetworkingClient.NetworkingV1alpha1().ServerlessServices(sks.Namespace).Update(ctx, want, metav1.UpdateOptions{}); err != nil {
+				if reconciler.IsTerminalAPIError(err) {
+					pa.Status.MarkSKSFailed(autoscalingv1alpha1.ReasonFailedUpdate, v1.ResourceFailedUpdateMessage("ServerlessService", sksName, err))
+				}
 				return nil, fmt.Errorf("error updating SKS %s: %w", sksName, err)
 			}
 		}
 	}
 	logger.Debug("Done reconciling SKS ", sksName)
 	return sks, nil
+}
+
+// MarkSKSNotReady marks the SKSReady condition of the PodAutoscaler as failed if
+// the observed SKS has failed, and as not ready with the given message otherwise.
+func MarkSKSNotReady(pa *autoscalingv1alpha1.PodAutoscaler, sks *nv1alpha1.ServerlessService, message string) {
+	if sks != nil && sks.Status.ObservedGeneration == sks.Generation {
+		if cond := sks.Status.GetCondition(nv1alpha1.ServerlessServiceConditionReady); cond.IsFalse() {
+			pa.Status.MarkSKSFailed(cond.Reason, cond.Message)
+			return
+		}
+	}
+	pa.Status.MarkSKSNotReady(message)
 }
 
 // ReconcileMetric reconciles a metric instance out of the given PodAutoscaler to control metric collection.

@@ -621,6 +621,49 @@ func TestReconcile(t *testing.T) {
 		},
 		Key: "default/create-svc-failure",
 	}, {
+		Name:    "k8s placeholder service creation is rejected",
+		WantErr: true,
+		WithReactors: []clientgotesting.ReactionFunc{
+			InduceTerminalFailure("create", "services"),
+		},
+		Objects: []runtime.Object{
+			Route("default", "create-svc-failure",
+				WithConfigTarget("config"), WithRouteFinalizer,
+				WithRouteGeneration(2007), WithURL, WithAddress, WithInitRouteConditions,
+				MarkTrafficAssigned, WithStatusTraffic(
+					v1.TrafficTarget{
+						RevisionName:   "config-00001",
+						Percent:        ptr.Int64(100),
+						LatestRevision: ptr.Bool(true),
+					})),
+			cfg("default", "config",
+				WithConfigGeneration(1), WithLatestCreated("config-00001"), WithLatestReady("config-00001")),
+			rev("default", "config", 1, MarkRevisionReady, WithRevName("config-00001")),
+		},
+		WantCreates: []runtime.Object{
+			simplePlaceholderK8sService(getContext(), Route("default", "create-svc-failure", WithConfigTarget("config")), ""),
+		},
+		WantStatusUpdates: []clientgotesting.UpdateActionImpl{{
+			Object: Route("default", "create-svc-failure",
+				WithConfigTarget("config"), WithRouteFinalizer,
+				WithRouteGeneration(2007), WithURL, WithAddress, WithInitRouteConditions,
+				MarkTrafficAssigned, WithStatusTraffic(
+					v1.TrafficTarget{
+						RevisionName:   "config-00001",
+						Percent:        ptr.Int64(100),
+						LatestRevision: ptr.Bool(true),
+					}),
+				MarkIngressNotConfigured, WithRouteObservedGeneration,
+				markIngressFailed(v1.ReasonFailedCreate,
+					`Failed to create placeholder Service "create-svc-failure": services is forbidden: inducing terminal failure for create services`)),
+		}},
+		WantEvents: []string{
+			Eventf(corev1.EventTypeWarning, "CreationFailed", "Failed to create placeholder service %q: %v",
+				"create-svc-failure", "services is forbidden: inducing terminal failure for create services"),
+			Eventf(corev1.EventTypeWarning, "InternalError", "failed to create placeholder service: services is forbidden: inducing terminal failure for create services"),
+		},
+		Key: "default/create-svc-failure",
+	}, {
 		Name: "failure creating ingress",
 		Objects: []runtime.Object{
 			Route("default", "ingress-create-failure", WithConfigTarget("config"), WithRouteFinalizer, WithRouteGeneration(1)),
@@ -675,6 +718,62 @@ func TestReconcile(t *testing.T) {
 			Eventf(corev1.EventTypeNormal, "Created", "Created placeholder service %q", "ingress-create-failure"),
 			Eventf(corev1.EventTypeWarning, "CreationFailed", "Failed to create Ingress: inducing failure for create ingresses"),
 			Eventf(corev1.EventTypeWarning, "InternalError", "failed to create Ingress: inducing failure for create ingresses"),
+		},
+		Key: "default/ingress-create-failure",
+	}, {
+		Name: "ingress creation is rejected",
+		Objects: []runtime.Object{
+			Route("default", "ingress-create-failure", WithConfigTarget("config"), WithRouteFinalizer, WithRouteGeneration(1)),
+			cfg("default", "config",
+				WithConfigGeneration(1), WithLatestCreated("config-00001"), WithLatestReady("config-00001")),
+			rev("default", "config", 1, MarkRevisionReady, WithRevName("config-00001")),
+		},
+		WantErr: true,
+		WithReactors: []clientgotesting.ReactionFunc{
+			InduceTerminalFailure("create", "ingresses"),
+		},
+		WantCreates: []runtime.Object{
+			simpleIngress(
+				Route("default", "ingress-create-failure", WithConfigTarget("config"),
+					WithURL),
+				&traffic.Config{
+					Targets: map[string]traffic.RevisionTargets{
+						traffic.DefaultTarget: {{
+							TrafficTarget: v1.TrafficTarget{
+								ConfigurationName: "config",
+								RevisionName:      "config-00001",
+								Percent:           ptr.Int64(100),
+								LatestRevision:    ptr.Bool(true),
+							},
+						}},
+					},
+				},
+			),
+			func() *corev1.Service {
+				result, _ := resources.MakeK8sPlaceholderService(getContext(),
+					Route("default", "ingress-create-failure", WithConfigTarget("config"), WithRouteFinalizer),
+					"")
+				return result
+			}(),
+		},
+		WantStatusUpdates: []clientgotesting.UpdateActionImpl{{
+			Object: Route("default", "ingress-create-failure", WithConfigTarget("config"),
+				WithRouteFinalizer, WithRouteGeneration(1),
+				MarkIngressNotConfigured, WithRouteObservedGeneration,
+				WithURL, WithAddress, WithRouteConditionsExternalDomainTLSDisabled,
+				MarkTrafficAssigned, WithStatusTraffic(
+					v1.TrafficTarget{
+						RevisionName:   "config-00001",
+						Percent:        ptr.Int64(100),
+						LatestRevision: ptr.Bool(true),
+					}),
+				markIngressFailed(v1.ReasonFailedCreate,
+					`Failed to create Ingress "ingress-create-failure": ingresses.networking.internal.knative.dev is forbidden: inducing terminal failure for create ingresses`)),
+		}},
+		WantEvents: []string{
+			Eventf(corev1.EventTypeNormal, "Created", "Created placeholder service %q", "ingress-create-failure"),
+			Eventf(corev1.EventTypeWarning, "CreationFailed", "Failed to create Ingress: ingresses.networking.internal.knative.dev is forbidden: inducing terminal failure for create ingresses"),
+			Eventf(corev1.EventTypeWarning, "InternalError", "failed to create Ingress: ingresses.networking.internal.knative.dev is forbidden: inducing terminal failure for create ingresses"),
 		},
 		Key: "default/ingress-create-failure",
 	}, {
@@ -1207,6 +1306,78 @@ func TestReconcile(t *testing.T) {
 		},
 		Key: "default/update-ci-failure",
 	}, {
+		Name:    "ingress update is rejected",
+		WantErr: true,
+		WithReactors: []clientgotesting.ReactionFunc{
+			InduceTerminalFailure("update", "ingresses"),
+		},
+		Objects: []runtime.Object{
+			Route("default", "update-ci-failure", WithConfigTarget("config"),
+				WithURL, WithAddress, WithRouteConditionsExternalDomainTLSDisabled, WithRouteGeneration(1),
+				MarkTrafficAssigned, MarkIngressReady, WithRouteObservedGeneration, WithRouteFinalizer, WithStatusTraffic(
+					v1.TrafficTarget{
+						RevisionName: "config-00001",
+						Percent:      ptr.Int64(100),
+					})),
+			cfg("default", "config",
+				WithConfigGeneration(2), WithLatestCreated("config-00002"), WithLatestReady("config-00002"),
+				WithConfigLabel("serving.knative.dev/route", "update-ci-failure"),
+			),
+			rev("default", "config", 1, MarkRevisionReady, WithRevName("config-00001")),
+			rev("default", "config", 2, MarkRevisionReady, WithRevName("config-00002")),
+			simpleIngress(
+				Route("default", "update-ci-failure", WithConfigTarget("config"), WithURL),
+				&traffic.Config{
+					Targets: map[string]traffic.RevisionTargets{
+						traffic.DefaultTarget: {{
+							TrafficTarget: v1.TrafficTarget{
+								ConfigurationName: "config",
+								LatestRevision:    ptr.Bool(true),
+								RevisionName:      "config-00001",
+								Percent:           ptr.Int64(100),
+							},
+						}},
+					},
+				},
+				withReadyIngress,
+			),
+			simpleK8sService(Route("default", "update-ci-failure", WithConfigTarget("config"))),
+		},
+		WantUpdates: []clientgotesting.UpdateActionImpl{{
+			Object: simpleIngress(
+				Route("default", "update-ci-failure", WithConfigTarget("config"), WithURL, WithRouteGeneration(1)),
+				&traffic.Config{
+					Targets: map[string]traffic.RevisionTargets{
+						traffic.DefaultTarget: {{
+							TrafficTarget: v1.TrafficTarget{
+								ConfigurationName: "config",
+								LatestRevision:    ptr.Bool(true),
+								RevisionName:      "config-00002",
+								Percent:           ptr.Int64(100),
+							},
+						}},
+					},
+				},
+				withReadyIngress,
+			),
+		}},
+		WantStatusUpdates: []clientgotesting.UpdateActionImpl{{
+			Object: Route("default", "update-ci-failure", WithConfigTarget("config"),
+				WithURL, WithAddress, WithRouteConditionsExternalDomainTLSDisabled, WithRouteGeneration(1),
+				MarkTrafficAssigned, MarkIngressNotConfigured, WithRouteObservedGeneration, WithRouteFinalizer, WithStatusTraffic(
+					v1.TrafficTarget{
+						RevisionName:   "config-00002",
+						Percent:        ptr.Int64(100),
+						LatestRevision: ptr.Bool(true),
+					}),
+				markIngressFailed(v1.ReasonFailedUpdate,
+					`Failed to update Ingress "update-ci-failure": ingresses.networking.internal.knative.dev is forbidden: inducing terminal failure for update ingresses`)),
+		}},
+		WantEvents: []string{
+			Eventf(corev1.EventTypeWarning, "InternalError", "failed to update Ingress: ingresses.networking.internal.knative.dev is forbidden: inducing terminal failure for update ingresses"),
+		},
+		Key: "default/update-ci-failure",
+	}, {
 		Name:    "conflict updating ingress after configuration update",
 		WantErr: true,
 		WithReactors: []clientgotesting.ReactionFunc{func(action clientgotesting.Action) (bool, runtime.Object, error) {
@@ -1368,6 +1539,64 @@ func TestReconcile(t *testing.T) {
 		}},
 		WantEvents: []string{
 			Eventf(corev1.EventTypeWarning, "InternalError", "inducing failure for update services"),
+		},
+		Key: "default/svc-mutation",
+	}, {
+		Name:    "k8s service update is rejected",
+		WantErr: true,
+		WithReactors: []clientgotesting.ReactionFunc{
+			InduceTerminalFailure("update", "services"),
+		},
+		Objects: []runtime.Object{
+			Route("default", "svc-mutation", WithConfigTarget("config"), WithRouteFinalizer,
+				WithURL, WithAddress, WithRouteConditionsExternalDomainTLSDisabled, WithRouteGeneration(1),
+				MarkTrafficAssigned, MarkIngressReady, WithRouteObservedGeneration, WithStatusTraffic(
+					v1.TrafficTarget{
+						RevisionName:   "config-00001",
+						Percent:        ptr.Int64(100),
+						LatestRevision: ptr.Bool(true),
+					})),
+			cfg("default", "config",
+				WithConfigGeneration(1), WithLatestCreated("config-00001"), WithLatestReady("config-00001"),
+				WithConfigLabel("serving.knative.dev/route", "svc-mutation"),
+			),
+			rev("default", "config", 1, MarkRevisionReady, WithRevName("config-00001")),
+			simpleIngress(
+				Route("default", "svc-mutation", WithConfigTarget("config"), WithURL),
+				&traffic.Config{
+					Targets: map[string]traffic.RevisionTargets{
+						traffic.DefaultTarget: {{
+							TrafficTarget: v1.TrafficTarget{
+								ConfigurationName: "config",
+								LatestRevision:    ptr.Bool(true),
+								RevisionName:      "config-00001",
+								Percent:           ptr.Int64(100),
+							},
+						}},
+					},
+				},
+				withReadyIngress,
+			),
+			simpleK8sService(Route("default", "svc-mutation",
+				WithConfigTarget("config")), func(s *corev1.Service) { s.Spec.ExternalName = "mutated" }),
+		},
+		WantUpdates: []clientgotesting.UpdateActionImpl{{
+			Object: simpleK8sService(Route("default", "svc-mutation", WithConfigTarget("config"))),
+		}},
+		WantStatusUpdates: []clientgotesting.UpdateActionImpl{{
+			Object: Route("default", "svc-mutation", WithConfigTarget("config"), WithRouteFinalizer,
+				WithURL, WithAddress, WithRouteConditionsExternalDomainTLSDisabled, WithRouteGeneration(1),
+				MarkTrafficAssigned, MarkIngressReady, WithRouteObservedGeneration, WithStatusTraffic(
+					v1.TrafficTarget{
+						RevisionName:   "config-00001",
+						Percent:        ptr.Int64(100),
+						LatestRevision: ptr.Bool(true),
+					}),
+				markIngressFailed(v1.ReasonFailedUpdate,
+					"Failed to update placeholder Services: services is forbidden: inducing terminal failure for update services")),
+		}},
+		WantEvents: []string{
+			Eventf(corev1.EventTypeWarning, "InternalError", "services is forbidden: inducing terminal failure for update services"),
 		},
 		Key: "default/svc-mutation",
 	}, {
@@ -3593,6 +3822,12 @@ func ingressWithRollout(r *v1.Route, tc *traffic.Config, ro *traffic.Rollout, io
 func withClass(class string) IngressOption {
 	return func(i *netv1alpha1.Ingress) {
 		i.Annotations[netapi.IngressClassAnnotationKey] = class
+	}
+}
+
+func markIngressFailed(reason, message string) RouteOption {
+	return func(r *v1.Route) {
+		r.Status.MarkIngressFailed(reason, message)
 	}
 }
 

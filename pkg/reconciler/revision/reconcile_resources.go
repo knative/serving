@@ -43,6 +43,7 @@ import (
 	"knative.dev/serving/pkg/apis/autoscaling"
 	v1 "knative.dev/serving/pkg/apis/serving/v1"
 	"knative.dev/serving/pkg/networking"
+	"knative.dev/serving/pkg/reconciler"
 	"knative.dev/serving/pkg/reconciler/revision/config"
 	"knative.dev/serving/pkg/reconciler/revision/resources"
 	resourcenames "knative.dev/serving/pkg/reconciler/revision/resources/names"
@@ -66,6 +67,9 @@ func (c *Reconciler) reconcileDeployment(ctx context.Context, rev *v1.Revision) 
 		rev.Status.MarkResourcesAvailableUnknown(v1.ReasonDeploying, "")
 		rev.Status.MarkContainerHealthyUnknown(v1.ReasonDeploying, "")
 		if _, err = c.createDeployment(ctx, rev); err != nil {
+			if reconciler.IsTerminalAPIError(err) {
+				rev.Status.MarkResourcesAvailableFalse(v1.ReasonFailedCreate, v1.ResourceFailedCreateMessage("Deployment", deploymentName, err))
+			}
 			return fmt.Errorf("failed to create deployment %q: %w", deploymentName, err)
 		}
 		logger.Infof("Created deployment %q", deploymentName)
@@ -81,6 +85,9 @@ func (c *Reconciler) reconcileDeployment(ctx context.Context, rev *v1.Revision) 
 	// The deployment exists, but make sure that it has the shape that we expect.
 	deployment, err = c.checkAndUpdateDeployment(ctx, rev, deployment)
 	if err != nil {
+		if reconciler.IsTerminalAPIError(err) {
+			rev.Status.MarkResourcesAvailableFalse(v1.ReasonFailedUpdate, v1.ResourceFailedUpdateMessage("Deployment", deploymentName, err))
+		}
 		return fmt.Errorf("failed to update deployment %q: %w", deploymentName, err)
 	}
 
@@ -179,6 +186,9 @@ func (c *Reconciler) reconcilePA(ctx context.Context, rev *v1.Revision) error {
 		// PA does not exist. Create it.
 		pa, err = c.createPA(ctx, rev, deployment)
 		if err != nil {
+			if reconciler.IsTerminalAPIError(err) {
+				rev.Status.MarkResourcesAvailableFalse(v1.ReasonFailedCreate, v1.ResourceFailedCreateMessage("PodAutoscaler", paName, err))
+			}
 			return fmt.Errorf("failed to create PA %q: %w", paName, err)
 		}
 		logger.Info("Created PA: ", paName)
@@ -214,6 +224,9 @@ func (c *Reconciler) reconcilePA(ctx context.Context, rev *v1.Revision) error {
 
 		_, err := c.client.AutoscalingV1alpha1().PodAutoscalers(ns).Update(ctx, want, metav1.UpdateOptions{})
 		if err != nil {
+			if reconciler.IsTerminalAPIError(err) {
+				rev.Status.MarkResourcesAvailableFalse(v1.ReasonFailedUpdate, v1.ResourceFailedUpdateMessage("PodAutoscaler", paName, err))
+			}
 			return fmt.Errorf("failed to update PA %q: %w", want.Name, err)
 		}
 	}

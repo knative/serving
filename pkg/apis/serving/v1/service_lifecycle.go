@@ -78,6 +78,18 @@ func (ss *ServiceStatus) MarkRouteNotOwned(name string) {
 		"There is an existing Route %q that we do not own.", name)
 }
 
+// MarkConfigurationFailed surfaces a failure via the ConfigurationsReady status
+// noting that the Configuration could not be reconciled.
+func (ss *ServiceStatus) MarkConfigurationFailed(reason, message string) {
+	serviceCondSet.Manage(ss).MarkFalse(ServiceConditionConfigurationsReady, reason, "%s", message)
+}
+
+// MarkRouteFailed surfaces a failure via the RoutesReady status noting that
+// the Route could not be reconciled.
+func (ss *ServiceStatus) MarkRouteFailed(reason, message string) {
+	serviceCondSet.Manage(ss).MarkFalse(ServiceConditionRoutesReady, reason, "%s", message)
+}
+
 // MarkConfigurationNotReconciled notes that the Configuration controller has not yet
 // caught up to the desired changes we have specified.
 func (ss *ServiceStatus) MarkConfigurationNotReconciled() {

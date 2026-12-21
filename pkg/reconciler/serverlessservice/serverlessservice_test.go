@@ -623,6 +623,162 @@ func TestReconcile(t *testing.T) {
 			Eventf(corev1.EventTypeWarning, "InternalError", "failed to update public K8s Service: inducing failure for update services"),
 		},
 	}, {
+		Name:    "create-priv-svc-rejected",
+		Key:     "svc/rejected1",
+		WantErr: true,
+		Objects: []runtime.Object{
+			SKS("svc", "rejected1", WithDeployRef("blah")),
+			deploy("svc", "blah"),
+			endpointspriv("svc", "rejected1"),
+			activatorEndpoints(WithSubsets),
+		},
+		WithReactors: []clientgotesting.ReactionFunc{
+			InduceTerminalFailure("create", "services"),
+		},
+		WantStatusUpdates: []clientgotesting.UpdateActionImpl{{
+			Object: SKS("svc", "rejected1", WithDeployRef("blah"), markFailed(v1.ReasonFailedCreate,
+				`Failed to create Service "rejected1-private": services is forbidden: inducing terminal failure for create services`)),
+		}},
+		WantCreates: []runtime.Object{
+			svcpriv("svc", "rejected1"),
+		},
+		WantEvents: []string{
+			Eventf(corev1.EventTypeWarning, "InternalError",
+				"failed to create private K8s Service: services is forbidden: inducing terminal failure for create services"),
+		},
+	}, {
+		Name:    "create-pub-svc-rejected",
+		Key:     "svc/rejected2",
+		WantErr: true,
+		Objects: []runtime.Object{
+			SKS("svc", "rejected2", WithDeployRef("blah")),
+			deploy("svc", "blah"),
+			svcpriv("svc", "rejected2"),
+			endpointspriv("svc", "rejected2"),
+			activatorEndpoints(WithSubsets),
+		},
+		WithReactors: []clientgotesting.ReactionFunc{
+			InduceTerminalFailure("create", "services"),
+		},
+		WantStatusUpdates: []clientgotesting.UpdateActionImpl{{
+			Object: SKS("svc", "rejected2", WithPrivateService, WithDeployRef("blah"), markFailed(v1.ReasonFailedCreate,
+				`Failed to create Service "rejected2": services is forbidden: inducing terminal failure for create services`)),
+		}},
+		WantCreates: []runtime.Object{
+			svcpub("svc", "rejected2"),
+		},
+		WantEvents: []string{
+			Eventf(corev1.EventTypeWarning, "InternalError",
+				"failed to create public K8s Service: services is forbidden: inducing terminal failure for create services"),
+		},
+	}, {
+		Name:    "create-pub-eps-rejected",
+		Key:     "eps/rejected3",
+		WantErr: true,
+		Objects: []runtime.Object{
+			SKS("eps", "rejected3", WithDeployRef("blah")),
+			deploy("eps", "blah"),
+			svcpriv("eps", "rejected3"),
+			endpointspriv("eps", "rejected3", WithSubsets),
+			activatorEndpoints(withOtherSubsets),
+		},
+		WithReactors: []clientgotesting.ReactionFunc{
+			InduceTerminalFailure("create", "endpoints"),
+		},
+		WantStatusUpdates: []clientgotesting.UpdateActionImpl{{
+			Object: SKS("eps", "rejected3", WithPubService, WithPrivateService, WithDeployRef("blah"), markFailed(v1.ReasonFailedCreate,
+				`Failed to create Endpoints "rejected3": endpoints is forbidden: inducing terminal failure for create endpoints`)),
+		}},
+		WantCreates: []runtime.Object{
+			svcpub("eps", "rejected3"),
+			endpointspub("eps", "rejected3", WithSubsets, withFilteredPorts(networking.BackendHTTPPort)),
+		},
+		WantEvents: []string{
+			Eventf(corev1.EventTypeWarning, "InternalError",
+				"failed to create public K8s Endpoints: endpoints is forbidden: inducing terminal failure for create endpoints"),
+		},
+	}, {
+		Name:    "update-priv-svc-rejected",
+		Key:     "update-svc/rejected4",
+		WantErr: true,
+		Objects: []runtime.Object{
+			SKS("update-svc", "rejected4", WithPubService, WithPrivateService, WithDeployRef("blah")),
+			deploy("update-svc", "blah"),
+			svcpub("update-svc", "rejected4"),
+			svcpriv("update-svc", "rejected4", withTimeSelector),
+			endpointspub("update-svc", "rejected4"),
+			endpointspriv("update-svc", "rejected4"),
+			activatorEndpoints(WithSubsets),
+		},
+		WithReactors: []clientgotesting.ReactionFunc{
+			InduceTerminalFailure("update", "services"),
+		},
+		WantStatusUpdates: []clientgotesting.UpdateActionImpl{{
+			Object: SKS("update-svc", "rejected4", WithPubService, WithPrivateService, WithDeployRef("blah"), markFailed(v1.ReasonFailedUpdate,
+				`Failed to update Service "rejected4-private": services is forbidden: inducing terminal failure for update services`)),
+		}},
+		WantUpdates: []clientgotesting.UpdateActionImpl{{
+			Object: svcpriv("update-svc", "rejected4"),
+		}},
+		WantEvents: []string{
+			Eventf(corev1.EventTypeWarning, "InternalError",
+				"failed to update private K8s Service: services is forbidden: inducing terminal failure for update services"),
+		},
+	}, {
+		Name:    "update-pub-svc-rejected",
+		Key:     "update-svc/rejected5",
+		WantErr: true,
+		Objects: []runtime.Object{
+			SKS("update-svc", "rejected5", WithPubService, WithDeployRef("blah"), markHappy, WithPrivateService),
+			deploy("update-svc", "blah"),
+			svcpub("update-svc", "rejected5", withTimeSelector),
+			svcpriv("update-svc", "rejected5"),
+			endpointspub("update-svc", "rejected5", WithSubsets),
+			endpointspriv("update-svc", "rejected5", WithSubsets),
+			activatorEndpoints(WithSubsets),
+		},
+		WithReactors: []clientgotesting.ReactionFunc{
+			InduceTerminalFailure("update", "services"),
+		},
+		WantStatusUpdates: []clientgotesting.UpdateActionImpl{{
+			Object: SKS("update-svc", "rejected5", WithPubService, WithDeployRef("blah"), WithPrivateService, markFailed(v1.ReasonFailedUpdate,
+				`Failed to update Service "rejected5": services is forbidden: inducing terminal failure for update services`)),
+		}},
+		WantUpdates: []clientgotesting.UpdateActionImpl{{
+			Object: svcpub("update-svc", "rejected5"),
+		}},
+		WantEvents: []string{
+			Eventf(corev1.EventTypeWarning, "InternalError",
+				"failed to update public K8s Service: services is forbidden: inducing terminal failure for update services"),
+		},
+	}, {
+		Name:    "update-pub-eps-rejected",
+		Key:     "update-eps/rejected6",
+		WantErr: true,
+		Objects: []runtime.Object{
+			SKS("update-eps", "rejected6", WithPubService, WithPrivateService, WithDeployRef("blah"), markNoEndpoints),
+			deploy("update-eps", "blah"),
+			svcpub("update-eps", "rejected6"),
+			svcpriv("update-eps", "rejected6"),
+			endpointspub("update-eps", "rejected6"),
+			endpointspriv("update-eps", "rejected6", WithSubsets),
+			activatorEndpoints(WithSubsets),
+		},
+		WithReactors: []clientgotesting.ReactionFunc{
+			InduceTerminalFailure("update", "endpoints"),
+		},
+		WantStatusUpdates: []clientgotesting.UpdateActionImpl{{
+			Object: SKS("update-eps", "rejected6", WithPubService, WithPrivateService, WithDeployRef("blah"), markNoEndpoints, markFailed(v1.ReasonFailedUpdate,
+				`Failed to update Endpoints "rejected6": endpoints is forbidden: inducing terminal failure for update endpoints`)),
+		}},
+		WantUpdates: []clientgotesting.UpdateActionImpl{{
+			Object: endpointspub("update-eps", "rejected6", WithSubsets, withFilteredPorts(networking.BackendHTTPPort)),
+		}},
+		WantEvents: []string{
+			Eventf(corev1.EventTypeWarning, "InternalError",
+				"failed to update public K8s Endpoints: endpoints is forbidden: inducing terminal failure for update endpoints"),
+		},
+	}, {
 		Name: "pod change",
 		Key:  "pod/change",
 		Objects: []runtime.Object{
@@ -758,6 +914,13 @@ func markHappy(sks *nv1a1.ServerlessService) {
 func markUnowned(k, n string) SKSOption {
 	return func(sks *nv1a1.ServerlessService) {
 		sks.Status.MarkEndpointsNotOwned(k, n)
+	}
+}
+
+func markFailed(reason, message string) SKSOption {
+	return func(sks *nv1a1.ServerlessService) {
+		sks.GetConditionSet().Manage(&sks.Status).MarkFalse(
+			nv1a1.ServerlessServiceConditionEndspointsPopulated, reason, "%s", message)
 	}
 }
 

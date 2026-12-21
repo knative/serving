@@ -54,6 +54,7 @@ import (
 	domainmappingreconciler "knative.dev/serving/pkg/client/injection/reconciler/serving/v1beta1/domainmapping"
 	servinglisters "knative.dev/serving/pkg/client/listers/serving/v1"
 	servingnetworking "knative.dev/serving/pkg/networking"
+	servingreconciler "knative.dev/serving/pkg/reconciler"
 	"knative.dev/serving/pkg/reconciler/domainmapping/config"
 	"knative.dev/serving/pkg/reconciler/domainmapping/resources"
 	routeresources "knative.dev/serving/pkg/reconciler/route/resources"
@@ -288,6 +289,9 @@ func (r *Reconciler) reconcileIngress(ctx context.Context, dm *v1beta1.DomainMap
 	if apierrs.IsNotFound(err) {
 		ingress, err = r.netclient.NetworkingV1alpha1().Ingresses(desired.Namespace).Create(ctx, desired, metav1.CreateOptions{})
 		if err != nil {
+			if servingreconciler.IsTerminalAPIError(err) {
+				dm.Status.MarkIngressFailed(servingv1.ReasonFailedCreate, servingv1.ResourceFailedCreateMessage("Ingress", desired.Name, err))
+			}
 			recorder.Eventf(dm, corev1.EventTypeWarning, "CreationFailed", "Failed to create Ingress: %v", err)
 			return nil, fmt.Errorf("failed to create Ingress: %w", err)
 		}
@@ -306,6 +310,9 @@ func (r *Reconciler) reconcileIngress(ctx context.Context, dm *v1beta1.DomainMap
 		origin.Labels = desired.Labels
 		updated, err := r.netclient.NetworkingV1alpha1().Ingresses(origin.Namespace).Update(ctx, origin, metav1.UpdateOptions{})
 		if err != nil {
+			if servingreconciler.IsTerminalAPIError(err) {
+				dm.Status.MarkIngressFailed(servingv1.ReasonFailedUpdate, servingv1.ResourceFailedUpdateMessage("Ingress", origin.Name, err))
+			}
 			return nil, fmt.Errorf("failed to update Ingress: %w", err)
 		}
 		return updated, nil
@@ -483,6 +490,9 @@ func (r *Reconciler) createDomainClaim(ctx context.Context, dm *v1beta1.DomainMa
 
 	_, err := r.netclient.NetworkingV1alpha1().ClusterDomainClaims().Create(ctx, resources.MakeDomainClaim(dm), metav1.CreateOptions{})
 	if err != nil {
+		if servingreconciler.IsTerminalAPIError(err) {
+			dm.Status.MarkDomainClaimFailed(servingv1.ResourceFailedCreateMessage("ClusterDomainClaim", dm.Name, err))
+		}
 		return fmt.Errorf("failed to create ClusterDomainClaim: %w", err)
 	}
 

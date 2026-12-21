@@ -127,6 +127,12 @@ func (dms *DomainMappingStatus) MarkIngressNotConfigured() {
 		"IngressNotConfigured", "%s", "Ingress has not yet been reconciled.")
 }
 
+// MarkIngressFailed marks DomainMappingConditionIngressReady false to reflect
+// that the Ingress could not be reconciled.
+func (dms *DomainMappingStatus) MarkIngressFailed(reason, message string) {
+	domainMappingCondSet.Manage(dms).MarkFalse(DomainMappingConditionIngressReady, reason, "%s", message)
+}
+
 // MarkTargetIngressNotConfigured marks DomainMappingConditionIngressReady unknown.
 func (dms *DomainMappingStatus) MarkTargetIngressNotConfigured(message string) {
 	domainMappingCondSet.Manage(dms).MarkUnknown(DomainMappingConditionIngressReady,

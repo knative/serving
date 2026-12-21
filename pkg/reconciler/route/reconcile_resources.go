@@ -41,6 +41,7 @@ import (
 	"knative.dev/pkg/logging"
 	"knative.dev/serving/pkg/apis/serving"
 	v1 "knative.dev/serving/pkg/apis/serving/v1"
+	"knative.dev/serving/pkg/reconciler"
 	"knative.dev/serving/pkg/reconciler/route/config"
 	"knative.dev/serving/pkg/reconciler/route/resources"
 	"knative.dev/serving/pkg/reconciler/route/resources/names"
@@ -64,6 +65,9 @@ func (c *Reconciler) reconcileIngress(
 		}
 		ingress, err = c.netclient.NetworkingV1alpha1().Ingresses(desired.Namespace).Create(ctx, desired, metav1.CreateOptions{})
 		if err != nil {
+			if reconciler.IsTerminalAPIError(err) {
+				r.Status.MarkIngressFailed(v1.ReasonFailedCreate, v1.ResourceFailedCreateMessage("Ingress", desired.Name, err))
+			}
 			recorder.Eventf(r, corev1.EventTypeWarning, "CreationFailed", "Failed to create Ingress: %v", err)
 			return nil, nil, fmt.Errorf("failed to create Ingress: %w", err)
 		}
@@ -99,6 +103,9 @@ func (c *Reconciler) reconcileIngress(
 			updated, err := c.netclient.NetworkingV1alpha1().Ingresses(origin.Namespace).Update(
 				ctx, origin, metav1.UpdateOptions{})
 			if err != nil {
+				if reconciler.IsTerminalAPIError(err) {
+					r.Status.MarkIngressFailed(v1.ReasonFailedUpdate, v1.ResourceFailedUpdateMessage("Ingress", origin.Name, err))
+				}
 				return nil, nil, fmt.Errorf("failed to update Ingress: %w", err)
 			}
 			return updated, effectiveRO, nil
@@ -172,6 +179,9 @@ func (c *Reconciler) reconcilePlaceholderServices(ctx context.Context, route *v1
 			// Doesn't exist, create it.
 			service, err = c.kubeclient.CoreV1().Services(ns).Create(ctx, desiredService, metav1.CreateOptions{})
 			if err != nil {
+				if reconciler.IsTerminalAPIError(err) {
+					route.Status.MarkIngressFailed(v1.ReasonFailedCreate, v1.ResourceFailedCreateMessage("placeholder Service", desiredService.Name, err))
+				}
 				recorder.Eventf(route, corev1.EventTypeWarning, "CreationFailed",
 					"Failed to create placeholder service %q: %v", desiredService.Name, err)
 				return nil, fmt.Errorf("failed to create placeholder service: %w", err)

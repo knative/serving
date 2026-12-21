@@ -17,6 +17,7 @@ limitations under the License.
 package v1
 
 import (
+	"errors"
 	"fmt"
 	"sort"
 	"testing"
@@ -660,6 +661,84 @@ func TestPropagateAutoscalerStatus_NoOverridingResourcesAvailable(t *testing.T) 
 				t.Error("PodAutoscalerStatus propagation overrode the ResourcesAvailable status")
 			}
 		})
+	}
+}
+
+func TestPropagateAutoscalerStatusTerminalFailure(t *testing.T) {
+	cases := []struct {
+		name        string
+		mark        func(*autoscalingv1alpha1.PodAutoscalerStatus)
+		wantReason  string
+		wantMessage string
+	}{{
+		name: "sks failed creation",
+		mark: func(ps *autoscalingv1alpha1.PodAutoscalerStatus) {
+			ps.MarkSKSFailed(autoscalingv1alpha1.ReasonFailedCreate, ResourceFailedCreateMessage("ServerlessService", "foo", errors.New("denied")))
+		},
+		wantReason:  autoscalingv1alpha1.ReasonFailedCreate,
+		wantMessage: `Failed to create ServerlessService "foo": denied`,
+	}, {
+		name: "sks failed update",
+		mark: func(ps *autoscalingv1alpha1.PodAutoscalerStatus) {
+			ps.MarkSKSFailed(autoscalingv1alpha1.ReasonFailedUpdate, ResourceFailedUpdateMessage("ServerlessService", "foo", errors.New("denied")))
+		},
+		wantReason:  autoscalingv1alpha1.ReasonFailedUpdate,
+		wantMessage: `Failed to update ServerlessService "foo": denied`,
+	}, {
+		name: "resource failed update",
+		mark: func(ps *autoscalingv1alpha1.PodAutoscalerStatus) {
+			ps.MarkResourceFailedUpdate("HorizontalPodAutoscaler", "foo")
+		},
+		wantReason:  autoscalingv1alpha1.ReasonFailedUpdate,
+		wantMessage: `Failed to update HorizontalPodAutoscaler "foo".`,
+	}, {
+		name: "resource failed creation",
+		mark: func(ps *autoscalingv1alpha1.PodAutoscalerStatus) {
+			ps.MarkResourceFailedCreation("HorizontalPodAutoscaler", "foo")
+		},
+		wantReason:  autoscalingv1alpha1.ReasonFailedCreate,
+		wantMessage: `Failed to create HorizontalPodAutoscaler "foo".`,
+	}, {
+		name: "resource not owned",
+		mark: func(ps *autoscalingv1alpha1.PodAutoscalerStatus) {
+			ps.MarkResourceNotOwned("ServerlessService", "foo")
+		},
+		wantReason:  autoscalingv1alpha1.ReasonNotOwned,
+		wantMessage: `There is an existing ServerlessService "foo" that we do not own.`,
+	}}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ps := &autoscalingv1alpha1.PodAutoscalerStatus{}
+			ps.InitializeConditions()
+			tc.mark(ps)
+
+			r := &RevisionStatus{}
+			r.InitializeConditions()
+			r.PropagateAutoscalerStatus(ps)
+
+			apistest.CheckConditionFailed(r, RevisionConditionResourcesAvailable, t)
+			apistest.CheckConditionFailed(r, RevisionConditionReady, t)
+			cond := r.GetCondition(RevisionConditionResourcesAvailable)
+			if cond.Reason != tc.wantReason || cond.Message != tc.wantMessage {
+				t.Errorf("ResourcesAvailable = %s: %s, want %s: %s", cond.Reason, cond.Message, tc.wantReason, tc.wantMessage)
+			}
+		})
+	}
+}
+
+func TestPropagateAutoscalerStatusTerminalFailureNoOverride(t *testing.T) {
+	ps := &autoscalingv1alpha1.PodAutoscalerStatus{}
+	ps.InitializeConditions()
+	ps.MarkSKSFailed(autoscalingv1alpha1.ReasonFailedCreate, "denied")
+
+	r := &RevisionStatus{}
+	r.InitializeConditions()
+	r.MarkResourcesAvailableFalse("somehow", "somewhere")
+	r.PropagateAutoscalerStatus(ps)
+
+	if cond := r.GetCondition(RevisionConditionResourcesAvailable); cond.Reason != "somehow" {
+		t.Errorf("ResourcesAvailable reason = %q, want %q", cond.Reason, "somehow")
 	}
 }
 

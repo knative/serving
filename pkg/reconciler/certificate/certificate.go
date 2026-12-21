@@ -46,6 +46,8 @@ import (
 	"knative.dev/pkg/logging"
 	pkgreconciler "knative.dev/pkg/reconciler"
 	"knative.dev/pkg/tracker"
+	servingv1 "knative.dev/serving/pkg/apis/serving/v1"
+	"knative.dev/serving/pkg/reconciler"
 	"knative.dev/serving/pkg/reconciler/certificate/config"
 	"knative.dev/serving/pkg/reconciler/certificate/resources"
 )
@@ -163,6 +165,9 @@ func (c *Reconciler) reconcileCMCertificate(ctx context.Context, knCert *v1alpha
 	if apierrs.IsNotFound(err) {
 		cmCert, err = c.certManagerClient.CertmanagerV1().Certificates(desired.Namespace).Create(ctx, desired, metav1.CreateOptions{})
 		if err != nil {
+			if reconciler.IsTerminalAPIError(err) {
+				knCert.Status.MarkFailed(servingv1.ReasonFailedCreate, servingv1.ResourceFailedCreateMessage("CertManagerCertificate", desired.Name, err))
+			}
 			recorder.Eventf(knCert, corev1.EventTypeWarning, "CreationFailed",
 				"Failed to create Cert-Manager Certificate %s/%s: %v", desired.Name, desired.Namespace, err)
 			return nil, fmt.Errorf("failed to create Cert-Manager Certificate: %w", err)
@@ -179,6 +184,9 @@ func (c *Reconciler) reconcileCMCertificate(ctx context.Context, knCert *v1alpha
 		certCopy.Spec = desired.Spec
 		updated, err := c.certManagerClient.CertmanagerV1().Certificates(certCopy.Namespace).Update(ctx, certCopy, metav1.UpdateOptions{})
 		if err != nil {
+			if reconciler.IsTerminalAPIError(err) {
+				knCert.Status.MarkFailed(servingv1.ReasonFailedUpdate, servingv1.ResourceFailedUpdateMessage("CertManagerCertificate", desired.Name, err))
+			}
 			recorder.Eventf(knCert, corev1.EventTypeWarning, "UpdateFailed",
 				"Failed to create Cert-Manager Certificate %s/%s: %v", desired.Namespace, desired.Name, err)
 			return nil, fmt.Errorf("failed to update Cert-Manager Certificate: %w", err)

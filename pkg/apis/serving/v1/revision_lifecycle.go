@@ -46,6 +46,14 @@ const (
 	// false due to resource ownership issues.
 	ReasonNotOwned = "NotOwned"
 
+	// ReasonFailedCreate defines the reason for marking revision availability status as
+	// false if a resource the revision depends on could not be created.
+	ReasonFailedCreate = "FailedCreate"
+
+	// ReasonFailedUpdate defines the reason for marking revision availability status as
+	// false if a resource the revision depends on could not be updated.
+	ReasonFailedUpdate = "FailedUpdate"
+
 	// ReasonProgressDeadlineExceeded defines the reason for marking revision availability
 	// status as false if progress has exceeded the deadline.
 	ReasonProgressDeadlineExceeded = "ProgressDeadlineExceeded"
@@ -232,16 +240,39 @@ func (rs *RevisionStatus) PropagateAutoscalerStatus(ps *autoscalingv1alpha1.PodA
 			rs.MarkResourcesAvailableFalse(ReasonProgressDeadlineExceeded,
 				"Initial scale was never achieved")
 		}
+		if !resUnavailable && isTerminalAutoscalerReason(cond.Reason) {
+			rs.MarkResourcesAvailableFalse(cond.Reason, cond.Message)
+		}
 		rs.MarkActiveFalse(cond.Reason, cond.Message)
 	case corev1.ConditionTrue:
 		rs.MarkActiveTrue()
 	}
 }
 
+func isTerminalAutoscalerReason(reason string) bool {
+	switch reason {
+	case autoscalingv1alpha1.ReasonFailedCreate, autoscalingv1alpha1.ReasonFailedUpdate, autoscalingv1alpha1.ReasonNotOwned:
+		return true
+	}
+	return false
+}
+
 // ResourceNotOwnedMessage constructs the status message if ownership on the
 // resource is not right.
 func ResourceNotOwnedMessage(kind, name string) string {
 	return fmt.Sprintf("There is an existing %s %q that we do not own.", kind, name)
+}
+
+// ResourceFailedCreateMessage constructs the status message if the resource
+// could not be created.
+func ResourceFailedCreateMessage(kind, name string, err error) string {
+	return fmt.Sprintf("Failed to create %s %q: %v", kind, name, err)
+}
+
+// ResourceFailedUpdateMessage constructs the status message if the resource
+// could not be updated.
+func ResourceFailedUpdateMessage(kind, name string, err error) string {
+	return fmt.Sprintf("Failed to update %s %q: %v", kind, name, err)
 }
 
 // ExitCodeReason constructs the status message from an exit code
