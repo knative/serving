@@ -34,9 +34,9 @@ import (
 
 // MakeHPA creates an HPA resource from a PA resource.
 func MakeHPA(pa *autoscalingv1alpha1.PodAutoscaler, config *autoscalerconfig.Config) *autoscalingv2.HorizontalPodAutoscaler {
-	min, max := pa.ScaleBounds(config)
-	if max == 0 {
-		max = math.MaxInt32 // default to no limit
+	minScale, maxScale := pa.ScaleBounds(config)
+	if maxScale == 0 {
+		maxScale = math.MaxInt32 // default to no limit
 	}
 	hpa := &autoscalingv2.HorizontalPodAutoscaler{
 		ObjectMeta: metav1.ObjectMeta{
@@ -54,9 +54,9 @@ func MakeHPA(pa *autoscalingv1alpha1.PodAutoscaler, config *autoscalerconfig.Con
 			},
 		},
 	}
-	hpa.Spec.MaxReplicas = max
-	if min > 0 {
-		hpa.Spec.MinReplicas = &min
+	hpa.Spec.MaxReplicas = maxScale
+	if minScale > 0 {
+		hpa.Spec.MinReplicas = &minScale
 	}
 
 	if target, ok := pa.Target(); ok {
@@ -102,15 +102,34 @@ func MakeHPA(pa *autoscalingv1alpha1.PodAutoscaler, config *autoscalerconfig.Con
 		}
 	}
 
+	var scaleUpRules, scaleDownRules *autoscalingv2.HPAScalingRules
 	if window, hasWindow := pa.Window(); hasWindow {
 		windowSeconds := int32(window.Seconds())
+		scaleUpRules = &autoscalingv2.HPAScalingRules{
+			StabilizationWindowSeconds: &windowSeconds,
+		}
+		scaleDownRules = &autoscalingv2.HPAScalingRules{
+			StabilizationWindowSeconds: &windowSeconds,
+		}
+	}
+
+	if delay, hasDelay := pa.ScaleDownDelay(); hasDelay {
+		delaySeconds := int32(min(delay, autoscaling.WindowMax).Seconds())
+		scaleDownRules = &autoscalingv2.HPAScalingRules{
+			StabilizationWindowSeconds: &delaySeconds,
+		}
+	} else if config.ScaleDownDelay > 0 {
+		// Kubernetes HPA caps stabilizationWindowSeconds at 3600s (WindowMax).
+		delaySeconds := int32(min(config.ScaleDownDelay, autoscaling.WindowMax).Seconds())
+		scaleDownRules = &autoscalingv2.HPAScalingRules{
+			StabilizationWindowSeconds: &delaySeconds,
+		}
+	}
+
+	if scaleUpRules != nil || scaleDownRules != nil {
 		hpa.Spec.Behavior = &autoscalingv2.HorizontalPodAutoscalerBehavior{
-			ScaleDown: &autoscalingv2.HPAScalingRules{
-				StabilizationWindowSeconds: &windowSeconds,
-			},
-			ScaleUp: &autoscalingv2.HPAScalingRules{
-				StabilizationWindowSeconds: &windowSeconds,
-			},
+			ScaleDown: scaleDownRules,
+			ScaleUp:   scaleUpRules,
 		}
 	}
 
