@@ -115,9 +115,24 @@ func (f *leaseTracker) extractIP(holder string) error {
 	return nil
 }
 
+// asLease extracts a Lease from an informer event object. On delete events the
+// object may be a cache.DeletedFinalStateUnknown tombstone, which wraps the last
+// known state of the Lease (if any) and must not be asserted to a Lease directly.
+func asLease(obj interface{}) (*coordinationv1.Lease, bool) {
+	if tombstone, ok := obj.(cache.DeletedFinalStateUnknown); ok {
+		obj = tombstone.Obj
+	}
+	l, ok := obj.(*coordinationv1.Lease)
+	return l, ok && l != nil
+}
+
 func (f *leaseTracker) filterFunc(namespace string) func(interface{}) bool {
 	return func(obj interface{}) bool {
-		l := obj.(*coordinationv1.Lease)
+		l, ok := asLease(obj)
+		if !ok {
+			// Not a Lease, e.g. a tombstone whose final state is unknown.
+			return false
+		}
 
 		if l.Namespace != namespace {
 			return false
