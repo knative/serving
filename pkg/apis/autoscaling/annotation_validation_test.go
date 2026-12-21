@@ -303,13 +303,15 @@ func TestValidateAnnotations(t *testing.T) {
 		name:        "valid positive last pod scaledown timeout",
 		annotations: map[string]string{ScaleToZeroPodRetentionPeriodKey: "21m31s"},
 	}, {
-		name:        "invalid positive last pod scaledown timeout",
+		name:        "valid last pod scaledown timeout longer than window max",
 		annotations: map[string]string{ScaleToZeroPodRetentionPeriodKey: "311m"},
-		expectErr:   "expected 0s <= 311m <= 1h0m0s: " + ScaleToZeroPodRetentionPeriodKey,
+	}, {
+		name:        "valid last pod scaledown timeout of several hours",
+		annotations: map[string]string{ScaleToZeroPodRetentionPeriodKey: "8h"},
 	}, {
 		name:        "invalid negative last pod scaledown timeout",
 		annotations: map[string]string{ScaleToZeroPodRetentionPeriodKey: "-42s"},
-		expectErr:   "expected 0s <= -42s <= 1h0m0s: " + ScaleToZeroPodRetentionPeriodKey,
+		expectErr:   "invalid value: -42s: " + ScaleToZeroPodRetentionPeriodKey + "\nmust be non-negative",
 	}, {
 		name:        "invalid last pod scaledown timeout",
 		annotations: map[string]string{ScaleToZeroPodRetentionPeriodKey: "twenty-two-minutes-and-five-seconds"},

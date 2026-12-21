@@ -152,10 +152,11 @@ func validateLastPodRetention(m map[string]string) *apis.FieldError {
 	if k, v, ok := ScaleToZeroPodRetentionPeriodAnnotation.Get(m); ok {
 		if d, err := time.ParseDuration(v); err != nil {
 			return apis.ErrInvalidValue(v, k)
-		} else if d < 0 || d > WindowMax {
-			// Since we disallow windows longer than WindowMax, so we should limit this
-			// as well.
-			return apis.ErrOutOfBoundsValue(v, time.Duration(0), WindowMax, k)
+		} else if d < 0 {
+			// The retention period is only a delay before the last pod is removed,
+			// not a metric window, so it has no upper bound. This matches the
+			// scale-to-zero-pod-retention-period setting in config-autoscaler.
+			return apis.ErrInvalidValue(v, k, "must be non-negative")
 		}
 	}
 	return nil
