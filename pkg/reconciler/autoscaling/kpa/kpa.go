@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"math"
 	"sync"
+	"time"
 
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
@@ -48,19 +49,22 @@ import (
 )
 
 const (
-	noPrivateServiceName = "No Private Service Name"
-	noTrafficReason      = "NoTraffic"
-	minActivators        = 2
+	noPrivateServiceName     = "No Private Service Name"
+	noTrafficReason          = "NoTraffic"
+	minActivators            = 2
+	activationStartStatusKey = "autoscaling.internal.knative.dev/activation-start"
 )
 
 // podCounts keeps record of various numbers of pods
 // for each revision.
 type podCounts struct {
-	want        int
-	ready       int
-	notReady    int
-	pending     int
-	terminating int
+	want                     int
+	ready                    int
+	notReady                 int
+	pending                  int
+	terminating              int
+	confirmedZeroBeforeScale bool
+	scaleStartTime           time.Time
 }
 
 // Reconciler tracks PAs and right sizes the ScaleTargetRef based on the
@@ -118,11 +122,18 @@ func (c *Reconciler) ReconcileKind(ctx context.Context, pa *autoscalingv1alpha1.
 		return fmt.Errorf("error reconciling Metric: %w", err)
 	}
 
+	podCounter := resourceutil.NewPodAccessor(c.podsLister, pa.Namespace, pa.Labels[serving.RevisionLabelKey])
+	confirmedZeroBeforeScale := c.hasConfirmedZeroScale(pa, podCounter)
+	scaleStartTime := time.Now()
+
 	// Get the appropriate current scale from the metric, and right size
 	// the scaleTargetRef based on it.
 	want, err := c.scaler.scale(ctx, pa, sks, decider.Status.DesiredScale)
 	if err != nil {
 		return fmt.Errorf("error scaling target: %w", err)
+	}
+	if want > 0 && pa.Status.IsScaleTargetInitialized() && pa.Status.IsInactive() && confirmedZeroBeforeScale {
+		c.getOrCreateMetrics(pa).notePendingActivation(scaleStartTime)
 	}
 
 	mode := nv1alpha1.SKSOperationModeProxy
@@ -142,7 +153,6 @@ func (c *Reconciler) ReconcileKind(ctx context.Context, pa *autoscalingv1alpha1.
 	}
 
 	// Compare the desired and observed resources to determine our situation.
-	podCounter := resourceutil.NewPodAccessor(c.podsLister, pa.Namespace, pa.Labels[serving.RevisionLabelKey])
 	ready, notReady, pending, terminating, err := podCounter.PodCountsByState()
 	if err != nil {
 		return fmt.Errorf("error getting pod counts: %w", err)
@@ -175,11 +185,13 @@ func (c *Reconciler) ReconcileKind(ctx context.Context, pa *autoscalingv1alpha1.
 		decider.Status.DesiredScale, decider.Status.ExcessBurstCapacity)
 
 	pc := podCounts{
-		want:        int(want),
-		ready:       ready,
-		notReady:    notReady,
-		pending:     pending,
-		terminating: terminating,
+		want:                     int(want),
+		ready:                    ready,
+		notReady:                 notReady,
+		pending:                  pending,
+		terminating:              terminating,
+		confirmedZeroBeforeScale: confirmedZeroBeforeScale,
+		scaleStartTime:           scaleStartTime,
 	}
 	logger.Infof("Observed pod counts=%#v", pc)
 	c.computeStatus(ctx, pa, pc, logger)
@@ -234,12 +246,92 @@ func (c *Reconciler) computeStatus(ctx context.Context, pa *autoscalingv1alpha1.
 		pa.Status.DesiredScale = ptr.Int32(int32(pc.want))
 	}
 
-	c.reportMetrics(pa, pc)
+	wasInitialized := pa.Status.IsScaleTargetInitialized()
+	wasInactive := pa.Status.IsInactive()
+	persistedStart, hasPersistedStart := getActivationStart(pa)
+	prevActive := pa.Status.GetCondition(autoscalingv1alpha1.PodAutoscalerConditionActive)
+	wasQueued := prevActive != nil && prevActive.IsUnknown() && prevActive.Reason == "Queued"
+
+	m := c.reportMetrics(pa, pc)
+	if !wasInactive {
+		m.pendingActivationStart = time.Time{}
+	}
+	minReady := activeThreshold(ctx, pa)
 	computeActiveCondition(ctx, pa, pc)
+	if pa.Status.IsScaleTargetInitialized() {
+		switch {
+		case pa.Status.IsInactive():
+			clearActivationStart(pa)
+			if pc.want == 0 || minReady == 0 {
+				m.pendingActivationStart = time.Time{}
+			}
+		case pa.Status.IsActivating():
+			switch {
+			case wasInitialized && wasInactive && (pc.confirmedZeroBeforeScale || !m.pendingActivationStart.IsZero()):
+				start := m.notePendingActivation(pc.scaleStartTime)
+				setActivationStart(pa, start)
+			case wasQueued && hasPersistedStart:
+				setActivationStart(pa, persistedStart)
+			default:
+				clearActivationStart(pa)
+			}
+		case pa.Status.IsActive():
+			clearActivationStart(pa)
+			switch {
+			case wasQueued && hasPersistedStart:
+				m.RecordActivationDuration(ctx, activationKey(pa, persistedStart), time.Since(persistedStart))
+			case wasInitialized && wasInactive && (pc.confirmedZeroBeforeScale || !m.pendingActivationStart.IsZero()):
+				start := m.notePendingActivation(pc.scaleStartTime)
+				m.RecordActivationDuration(ctx, activationKey(pa, start), time.Since(start))
+			}
+		}
+	}
 	logger.Debugf("PA Status after reconcile: %#v", pa.Status.Status)
 }
 
-func (c *Reconciler) reportMetrics(pa *autoscalingv1alpha1.PodAutoscaler, pc podCounts) {
+func setActivationStart(pa *autoscalingv1alpha1.PodAutoscaler, start time.Time) {
+	if pa.Status.Annotations == nil {
+		pa.Status.Annotations = make(map[string]string, 1)
+	}
+	pa.Status.Annotations[activationStartStatusKey] = start.UTC().Format(time.RFC3339Nano)
+}
+
+func getActivationStart(pa *autoscalingv1alpha1.PodAutoscaler) (time.Time, bool) {
+	raw, ok := pa.Status.Annotations[activationStartStatusKey]
+	if !ok || raw == "" {
+		return time.Time{}, false
+	}
+	t, err := time.Parse(time.RFC3339Nano, raw)
+	if err != nil {
+		return time.Time{}, false
+	}
+	return t, true
+}
+
+func clearActivationStart(pa *autoscalingv1alpha1.PodAutoscaler) {
+	delete(pa.Status.Annotations, activationStartStatusKey)
+	if len(pa.Status.Annotations) == 0 {
+		pa.Status.Annotations = nil
+	}
+}
+
+func activationKey(pa *autoscalingv1alpha1.PodAutoscaler, start time.Time) string {
+	return fmt.Sprintf("%s/%s:%s:%d", pa.Namespace, pa.Name, pa.UID, start.UTC().UnixNano())
+}
+
+func (c *Reconciler) hasConfirmedZeroScale(pa *autoscalingv1alpha1.PodAutoscaler, podCounter resourceutil.PodAccessor) bool {
+	if c.scaler == nil || c.scaler.listerFactory == nil || c.podsLister == nil {
+		return false
+	}
+	ps, err := resourceutil.GetScaleResource(pa.Namespace, pa.Spec.ScaleTargetRef, c.scaler.listerFactory)
+	if err != nil || ps == nil || ps.Spec.Replicas == nil || *ps.Spec.Replicas != 0 {
+		return false
+	}
+	ready, notReady, _, _, err := podCounter.PodCountsByState()
+	return err == nil && ready == 0 && notReady == 0
+}
+
+func (c *Reconciler) getOrCreateMetrics(pa *autoscalingv1alpha1.PodAutoscaler) *kpaMetrics {
 	key := types.NamespacedName{Name: pa.Name, Namespace: pa.Namespace}
 
 	m, ok := cast[*kpaMetrics](c.metricsMap.Load(key))
@@ -256,8 +348,13 @@ func (c *Reconciler) reportMetrics(pa *autoscalingv1alpha1.PodAutoscaler, pc pod
 		m = newMetrics(otel.GetMeterProvider(), attrs)
 		c.metricsMap.Store(key, m)
 	}
+	return m
+}
 
+func (c *Reconciler) reportMetrics(pa *autoscalingv1alpha1.PodAutoscaler, pc podCounts) *kpaMetrics {
+	m := c.getOrCreateMetrics(pa)
 	m.Record(pc)
+	return m
 }
 
 func cast[T any](x any, ok bool) (T, bool) {

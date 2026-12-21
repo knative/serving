@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -485,6 +486,46 @@ func TestReconcile(t *testing.T) {
 				WithPASKSReady, WithPAMetricsService(privateSvc),
 				WithPAStatusService(testRevision), WithObservedGeneration(1)),
 		}},
+	}, {
+		Name: "pa activates from zero",
+		Key:  key,
+		Objects: []runtime.Object{
+			kpa(testNamespace, testRevision, WithScaleTargetInitialized, WithNoTraffic(noTrafficReason, "The target is not receiving traffic."),
+				withScales(0, defaultScale), WithPAStatusService(testRevision), WithPAMetricsService(privateSvc)),
+			sks(testNamespace, testRevision, WithProxyMode, WithDeployRef(deployName), WithSKSReady),
+			metric(testNamespace, testRevision),
+			deploy(testNamespace, testRevision, func(d *appsv1.Deployment) {
+				d.Spec.Replicas = ptr.Int32(0)
+			}),
+		},
+		WantPatches: []clientgotesting.PatchActionImpl{{
+			ActionImpl: clientgotesting.ActionImpl{
+				Namespace: testNamespace,
+			},
+			Name:  deployName,
+			Patch: []byte(`[{"op":"add","path":"/spec/replicas","value":11}]`),
+		}},
+		WantUpdates: []clientgotesting.UpdateActionImpl{{
+			Object: sks(testNamespace, testRevision, WithSKSReady,
+				WithDeployRef(deployName)),
+		}},
+		WantStatusUpdates: []clientgotesting.UpdateActionImpl{{
+			Object: kpa(testNamespace, testRevision, WithScaleTargetInitialized, WithBufferedTraffic, withScales(0, defaultScale),
+				WithPASKSReady, WithPAMetricsService(privateSvc),
+				WithPAStatusService(testRevision), WithObservedGeneration(1), func(pa *autoscalingv1alpha1.PodAutoscaler) {
+					setActivationStart(pa, time.Unix(1700000000, 0))
+				}),
+		}},
+		CmpOpts: []cmp.Option{
+			cmp.FilterPath(func(p cmp.Path) bool {
+				mi, ok := p.Last().(cmp.MapIndex)
+				return ok && strings.Contains(p.String(), "Status") && mi.Key().String() == activationStartStatusKey
+			}, cmp.Comparer(func(a, b string) bool {
+				_, errA := time.Parse(time.RFC3339Nano, a)
+				_, errB := time.Parse(time.RFC3339Nano, b)
+				return errA == nil && errB == nil
+			})),
+		},
 	}, {
 		Name: "ready pods do not initialize scale target before sks is ready",
 		Key:  key,
@@ -2014,6 +2055,359 @@ func TestMetricsReporter(t *testing.T) {
 			},
 		),
 	)
+}
+
+func TestColdStartActivationDurationMetric(t *testing.T) {
+	r := Reconciler{}
+	reader := otelmetric.NewManualReader()
+	mp := otelmetric.NewMeterProvider(otelmetric.WithReader(reader))
+	otel.SetMeterProvider(mp)
+
+	ctx := (&testConfigStore{config: defaultConfig()}).ToContext(context.Background())
+	logger := logging.FromContext(ctx)
+
+	pa := kpa(testNamespace, testRevision, WithPASKSReady)
+	pa.Status.ServiceName = "test-svc"
+
+	// 1. Initial revision bring-up (ScaleTargetInitialized was false): should NOT record cold-start activation.
+	r.computeStatus(ctx, pa, podCounts{want: 1, ready: 0}, logger)
+	r.computeStatus(ctx, pa, podCounts{want: 1, ready: 1}, logger)
+	if !pa.Status.IsScaleTargetInitialized() || !pa.Status.IsActive() {
+		t.Fatalf("expected PA to be initialized and active, got status=%+v", pa.Status)
+	}
+
+	var rm metricdata.ResourceMetrics
+	if err := reader.Collect(context.Background(), &rm); err != nil {
+		t.Fatalf("Collect() error = %v", err)
+	}
+	for _, sm := range rm.ScopeMetrics {
+		for _, m := range sm.Metrics {
+			if m.Name == "kn.revision.activation.duration" {
+				t.Fatalf("unexpected cold-start metric on initial deployment rollout: %+v", m)
+			}
+		}
+	}
+
+	// 2. Scale down to zero, enter Queued activation with pre-scale start time, then become Ready:
+	// MUST record cold-start duration once including pre-scale latency (not just post-Queued condition time).
+	r.computeStatus(ctx, pa, podCounts{want: 0, ready: 0}, logger)
+	r.computeStatus(ctx, pa, podCounts{
+		want:                     1,
+		ready:                    0,
+		confirmedZeroBeforeScale: true,
+		scaleStartTime:           time.Now().Add(-1500 * time.Millisecond),
+	}, logger)
+	r.computeStatus(ctx, pa, podCounts{want: 1, ready: 1}, logger)
+	// Steady-state reconcile while already active must not double-count.
+	r.computeStatus(ctx, pa, podCounts{want: 2, ready: 2}, logger)
+
+	// 3. Ordinary readiness dip without scaling to zero (Active -> Queued -> Active) must NOT record as cold start.
+	r.computeStatus(ctx, pa, podCounts{want: 1, ready: 0, notReady: 1}, logger)
+	r.computeStatus(ctx, pa, podCounts{want: 1, ready: 1}, logger)
+
+	// 4. Grace-period Inactive with retained pod dipping readiness OR failing completely (PodFailed -> ready=0, notReady=0,
+	// while Deployment still has replicas=1 so confirmedZeroBeforeScale=false) must NOT record as cold start.
+	r.computeStatus(ctx, pa, podCounts{want: 0, ready: 1}, logger)
+	r.computeStatus(ctx, pa, podCounts{want: 1, ready: 0, notReady: 1}, logger)
+	r.computeStatus(ctx, pa, podCounts{want: 1, ready: 1}, logger)
+	r.computeStatus(ctx, pa, podCounts{want: 0, ready: 0, notReady: 0, confirmedZeroBeforeScale: false}, logger)
+	r.computeStatus(ctx, pa, podCounts{want: 1, ready: 0, notReady: 0, confirmedZeroBeforeScale: false}, logger)
+	r.computeStatus(ctx, pa, podCounts{want: 1, ready: 1, confirmedZeroBeforeScale: false}, logger)
+
+	// 5. Timed-out activation from zero (Inactive@0 -> Queued -> Inactive@0) must not record.
+	r.computeStatus(ctx, pa, podCounts{want: 0, ready: 0}, logger)
+	r.computeStatus(ctx, pa, podCounts{want: 1, ready: 0, confirmedZeroBeforeScale: true}, logger)
+	r.computeStatus(ctx, pa, podCounts{want: 0, ready: 0}, logger)
+
+	// 6. Controller restart while PA has an unready retained pod (confirmedZeroBeforeScale=false, notReady=1)
+	// must NOT classify recovery as a cold start.
+	restartedWithRetainedUnready := Reconciler{}
+	restartedWithRetainedUnready.computeStatus(ctx, pa, podCounts{want: 1, ready: 0, notReady: 1, confirmedZeroBeforeScale: false}, logger)
+	restartedWithRetainedUnready.computeStatus(ctx, pa, podCounts{want: 1, ready: 1}, logger)
+
+	// 7. Controller restart while PA is Inactive at confirmed zero scale (confirmedZeroBeforeScale=true),
+	// even if scaler.scale already created pending activation pods (notReady=1), MUST record.
+	restartedWithRetainedUnready.computeStatus(ctx, pa, podCounts{want: 0, ready: 0}, logger)
+	restartedFromZero := Reconciler{}
+	restartedFromZero.computeStatus(ctx, pa, podCounts{
+		want:                     1,
+		ready:                    0,
+		notReady:                 1,
+		confirmedZeroBeforeScale: true,
+		scaleStartTime:           time.Now().Add(-800 * time.Millisecond),
+	}, logger)
+	restartedFromZero.computeStatus(ctx, pa, podCounts{want: 1, ready: 1}, logger)
+
+	// 8. Coalesced termination completion + new activation on an existing metrics entry,
+	// AND controller restart mid-Queued (persisted via Status.Annotations), MUST still record.
+	restartedFromZero.computeStatus(ctx, pa, podCounts{want: 0, ready: 0, notReady: 1, terminating: 1, confirmedZeroBeforeScale: false}, logger)
+	restartedFromZero.computeStatus(ctx, pa, podCounts{
+		want:                     1,
+		ready:                    0,
+		notReady:                 1,
+		confirmedZeroBeforeScale: true,
+		scaleStartTime:           time.Now().Add(-500 * time.Millisecond),
+	}, logger)
+	staleQueuedSnapshot := pa.DeepCopy()
+	restartedMidQueued := Reconciler{}
+	restartedMidQueued.computeStatus(ctx, pa, podCounts{want: 1, ready: 1}, logger)
+	// Stale informer / UpdateStatus retry replaying the pre-update Queued snapshot MUST be deduplicated.
+	restartedMidQueued.computeStatus(ctx, staleQueuedSnapshot, podCounts{want: 1, ready: 1}, logger)
+	if pa.Status.Annotations != nil {
+		t.Errorf("expected Status.Annotations to be cleared after activation, got %v", pa.Status.Annotations)
+	}
+
+	// 9. Pre-existing retained ready pod (confirmedZeroBeforeScale=false, ready=1) serving activation
+	// immediately MUST NOT record as a cold start.
+	restartedMidQueued.computeStatus(ctx, pa, podCounts{want: 0, ready: 1, confirmedZeroBeforeScale: false}, logger)
+	restartedMidQueued.computeStatus(ctx, pa, podCounts{want: 1, ready: 1, confirmedZeroBeforeScale: false}, logger)
+
+	// 10. Direct fast cold start (Inactive@0 -> Active in a single reconcile with confirmedZeroBeforeScale=true) MUST record.
+	restartedMidQueued.computeStatus(ctx, pa, podCounts{want: 0, ready: 0}, logger)
+	restartedMidQueued.computeStatus(ctx, pa, podCounts{
+		want:                     1,
+		ready:                    1,
+		confirmedZeroBeforeScale: true,
+		scaleStartTime:           time.Now().Add(-300 * time.Millisecond),
+	}, logger)
+
+	// 11. Status-update failure on Inactive -> Queued: retry receives the pre-update Inactive PA snapshot
+	// while Deployment already scaled up and pending pods exist (notReady=1, confirmedZeroBeforeScale=false).
+	// It MUST retain the original pre-scale start timestamp and record once upon reaching Active.
+	restartedMidQueued.computeStatus(ctx, pa, podCounts{want: 0, ready: 0}, logger)
+	inactiveBeforeFailedStatusUpdate := pa.DeepCopy()
+	firstAttemptStart := time.Now().Add(-700 * time.Millisecond)
+	restartedMidQueued.computeStatus(ctx, pa.DeepCopy(), podCounts{
+		want:                     1,
+		ready:                    0,
+		confirmedZeroBeforeScale: true,
+		scaleStartTime:           firstAttemptStart,
+	}, logger)
+	// Simulate UpdateStatus failing: informer still has inactiveBeforeFailedStatusUpdate, and pending pod now exists.
+	pa = inactiveBeforeFailedStatusUpdate
+	restartedMidQueued.computeStatus(ctx, pa, podCounts{
+		want:                     1,
+		ready:                    0,
+		notReady:                 1,
+		pending:                  1,
+		confirmedZeroBeforeScale: false,
+		scaleStartTime:           time.Now(),
+	}, logger)
+	if gotStart, ok := getActivationStart(pa); !ok || !gotStart.Equal(firstAttemptStart.UTC()) {
+		t.Fatalf("expected original activation start %v to be preserved across status-update retry, got %v (ok=%v)",
+			firstAttemptStart.UTC(), gotStart, ok)
+	}
+	restartedMidQueued.computeStatus(ctx, pa, podCounts{want: 1, ready: 1}, logger)
+
+	rm = metricdata.ResourceMetrics{}
+	if err := reader.Collect(context.Background(), &rm); err != nil {
+		t.Fatalf("Collect() error = %v", err)
+	}
+	var found bool
+	for _, sm := range rm.ScopeMetrics {
+		for _, m := range sm.Metrics {
+			if m.Name == "kn.revision.activation.duration" {
+				found = true
+				hist, ok := m.Data.(metricdata.Histogram[float64])
+				if !ok || len(hist.DataPoints) != 1 {
+					t.Fatalf("expected 1 histogram datapoint, got %+v", m.Data)
+				}
+				dp := hist.DataPoints[0]
+				if dp.Count != 5 {
+					t.Errorf("histogram count = %d, want 5", dp.Count)
+				}
+				if dp.Sum < 3.7 {
+					t.Errorf("histogram sum = %f, want >= 3.7s", dp.Sum)
+				}
+			}
+		}
+	}
+	if !found {
+		t.Fatal("expected kn.revision.activation.duration metric to be recorded")
+	}
+}
+
+func TestReconcileColdStartRetryAfterStatusUpdateFailure(t *testing.T) {
+	ctx, cancel, infs := SetupFakeContextWithCancel(t, func(ctx context.Context) context.Context {
+		return filteredinformerfactory.WithSelectors(ctx, serving.RevisionUID)
+	})
+	waitInformers, err := RunAndSyncInformers(ctx, infs...)
+	if err != nil {
+		cancel()
+		t.Fatal("Failed to start informers:", err)
+	}
+	defer func() {
+		cancel()
+		waitInformers()
+	}()
+
+	reader := otelmetric.NewManualReader()
+	mp := otelmetric.NewMeterProvider(otelmetric.WithReader(reader))
+	otel.SetMeterProvider(mp)
+
+	fakeDeciders := newTestDeciders()
+	ctl := NewController(ctx, newConfigWatcher(), fakeDeciders)
+	if la, ok := ctl.Reconciler.(reconciler.LeaderAware); ok {
+		la.Promote(reconciler.UniversalBucket(), func(reconciler.Bucket, types.NamespacedName) {})
+	}
+
+	rev := newTestRevision(testNamespace, testRevision)
+	fakeservingclient.Get(ctx).ServingV1().Revisions(testNamespace).Create(ctx, rev, metav1.CreateOptions{})
+	fakerevisioninformer.Get(ctx).Informer().GetIndexer().Add(rev)
+
+	dep := newDeployment(ctx, t, fakedynamicclient.Get(ctx), testRevision+"-deployment", 0)
+	privateSvc := names.PrivateService(testRevision)
+
+	pa := kpa(testNamespace, testRevision, WithScaleTargetInitialized,
+		WithNoTraffic(noTrafficReason, "The target is not receiving traffic."),
+		withScales(0, 0), WithPAStatusService(testRevision), WithPAMetricsService(privateSvc), WithPASKSReady)
+	fakeservingclient.Get(ctx).AutoscalingV1alpha1().PodAutoscalers(testNamespace).Create(ctx, pa, metav1.CreateOptions{})
+	fakepainformer.Get(ctx).Informer().GetIndexer().Add(pa)
+
+	m := aresources.MakeMetric(pa, privateSvc, defaultConfig().Autoscaler)
+	fakeservingclient.Get(ctx).AutoscalingV1alpha1().Metrics(testNamespace).Create(ctx, m, metav1.CreateOptions{})
+	fakemetricinformer.Get(ctx).Informer().GetIndexer().Add(m)
+
+	sksObj := sks(testNamespace, testRevision, WithDeployRef(pa.Spec.ScaleTargetRef.Name), WithProxyMode, WithSKSReady)
+	fakenetworkingclient.Get(ctx).NetworkingV1alpha1().ServerlessServices(testNamespace).Create(ctx, sksObj, metav1.CreateOptions{})
+	fakesksinformer.Get(ctx).Informer().GetIndexer().Add(sksObj)
+
+	d := resources.MakeDecider(pa, defaultConfig().Autoscaler)
+	d.Status.DesiredScale = 1
+	fakeDeciders.Create(ctx, d)
+
+	// Add artificial latency on the Deployment scale patch so we also verify that queued
+	// activation duration includes scale-request latency before Queued status is computed,
+	// AND fail the first PodAutoscaler status update (Inactive -> Queued).
+	var failFirstStatusUpdate atomic.Bool
+	failFirstStatusUpdate.Store(true)
+	fakedynamicclient.Get(ctx).PrependReactor("patch", "deployments", func(action clientgotesting.Action) (bool, runtime.Object, error) {
+		time.Sleep(60 * time.Millisecond)
+		return false, nil, nil
+	})
+	fakeservingclient.Get(ctx).PrependReactor("update", "podautoscalers", func(action clientgotesting.Action) (bool, runtime.Object, error) {
+		if action.GetSubresource() == "status" && failFirstStatusUpdate.CompareAndSwap(true, false) {
+			return true, nil, errors.New("inducing transient status update failure")
+		}
+		return false, nil, nil
+	})
+
+	key := testNamespace + "/" + testRevision
+	if err := ctl.Reconciler.Reconcile(ctx, key); err == nil {
+		t.Fatal("expected first Reconcile() to fail on transient status update error")
+	}
+	checkReplicas(t, fakedynamicclient.Get(ctx), dep, 1)
+
+	// Spawn a Pending pod before the retry so neither ready==0&&notReady==0 nor replicas==0 holds on retry.
+	pendingPod := makeReadyPods(1, testNamespace, testRevision)[0].(*corev1.Pod)
+	pendingPod.Status.Phase = corev1.PodPending
+	pendingPod.Status.Conditions = nil
+	fakekubeclient.Get(ctx).CoreV1().Pods(testNamespace).Create(ctx, pendingPod, metav1.CreateOptions{})
+	fakefilteredpodsinformer.Get(ctx, serving.RevisionUID).Informer().GetIndexer().Add(pendingPod)
+
+	// Retry Reconcile: PA is still Inactive in informer, Deployment has replicas=1 and pending pod exists.
+	if err := ctl.Reconciler.Reconcile(ctx, key); err != nil {
+		t.Fatalf("second Reconcile() error = %v", err)
+	}
+	queuedPA, err := fakeservingclient.Get(ctx).AutoscalingV1alpha1().PodAutoscalers(testNamespace).Get(ctx, testRevision, metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("Get(PA) error = %v", err)
+	}
+	if !queuedPA.Status.IsActivating() {
+		t.Fatalf("expected PA to be Activating after retry, got %+v", queuedPA.Status)
+	}
+	if _, ok := getActivationStart(queuedPA); !ok {
+		t.Fatalf("expected activation start annotation on Queued PA after retry, got %v", queuedPA.Status.Annotations)
+	}
+	fakepainformer.Get(ctx).Informer().GetIndexer().Update(queuedPA)
+
+	// Transition pod to Ready and reconcile to Active.
+	readyPod := makeReadyPods(1, testNamespace, testRevision)[0].(*corev1.Pod)
+	fakekubeclient.Get(ctx).CoreV1().Pods(testNamespace).Update(ctx, readyPod, metav1.UpdateOptions{})
+	fakefilteredpodsinformer.Get(ctx, serving.RevisionUID).Informer().GetIndexer().Update(readyPod)
+
+	if err := ctl.Reconciler.Reconcile(ctx, key); err != nil {
+		t.Fatalf("third Reconcile() error = %v", err)
+	}
+	activePA, err := fakeservingclient.Get(ctx).AutoscalingV1alpha1().PodAutoscalers(testNamespace).Get(ctx, testRevision, metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("Get(PA) error = %v", err)
+	}
+	if !activePA.Status.IsActive() {
+		t.Fatalf("expected PA to be Active, got %+v", activePA.Status)
+	}
+	if activePA.Status.Annotations != nil {
+		t.Fatalf("expected activation start annotation to be cleared on Active PA, got %v", activePA.Status.Annotations)
+	}
+
+	var rm metricdata.ResourceMetrics
+	if err := reader.Collect(context.Background(), &rm); err != nil {
+		t.Fatalf("Collect() error = %v", err)
+	}
+	var count uint64
+	var sum float64
+	for _, sm := range rm.ScopeMetrics {
+		for _, m := range sm.Metrics {
+			if m.Name == "kn.revision.activation.duration" {
+				hist := m.Data.(metricdata.Histogram[float64])
+				if len(hist.DataPoints) == 1 {
+					count = hist.DataPoints[0].Count
+					sum = hist.DataPoints[0].Sum
+				}
+			}
+		}
+	}
+	if count != 1 {
+		t.Fatalf("expected histogram count = 1 after status-update retry recovery, got %d", count)
+	}
+	if sum < 0.05 {
+		t.Fatalf("expected histogram sum >= 0.05s (including pre-retry start time), got %f", sum)
+	}
+
+	// Verify that if PA later becomes Inactive during the grace period (Deployment still has replicas=1)
+	// and its retained pod fails (PodFailed -> 0 ready/notReady pods), recovery is NOT counted as a cold start.
+	paMarkInactive(activePA, time.Now())
+	fakeservingclient.Get(ctx).AutoscalingV1alpha1().PodAutoscalers(testNamespace).UpdateStatus(ctx, activePA, metav1.UpdateOptions{})
+	fakepainformer.Get(ctx).Informer().GetIndexer().Update(activePA)
+
+	failedPod := readyPod.DeepCopy()
+	failedPod.Status.Phase = corev1.PodFailed
+	failedPod.Status.Conditions = nil
+	fakekubeclient.Get(ctx).CoreV1().Pods(testNamespace).Update(ctx, failedPod, metav1.UpdateOptions{})
+	fakefilteredpodsinformer.Get(ctx, serving.RevisionUID).Informer().GetIndexer().Update(failedPod)
+
+	if err := ctl.Reconciler.Reconcile(ctx, key); err != nil {
+		t.Fatalf("grace-period Queued Reconcile() error = %v", err)
+	}
+	graceQueuedPA, err := fakeservingclient.Get(ctx).AutoscalingV1alpha1().PodAutoscalers(testNamespace).Get(ctx, testRevision, metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("Get(PA) error = %v", err)
+	}
+	if _, ok := getActivationStart(graceQueuedPA); ok {
+		t.Fatalf("expected no activation-start annotation when Deployment replicas=1, got %v", graceQueuedPA.Status.Annotations)
+	}
+	fakepainformer.Get(ctx).Informer().GetIndexer().Update(graceQueuedPA)
+
+	fakekubeclient.Get(ctx).CoreV1().Pods(testNamespace).Update(ctx, readyPod, metav1.UpdateOptions{})
+	fakefilteredpodsinformer.Get(ctx, serving.RevisionUID).Informer().GetIndexer().Update(readyPod)
+	if err := ctl.Reconciler.Reconcile(ctx, key); err != nil {
+		t.Fatalf("grace-period Active Reconcile() error = %v", err)
+	}
+
+	rm = metricdata.ResourceMetrics{}
+	if err := reader.Collect(context.Background(), &rm); err != nil {
+		t.Fatalf("Collect() error = %v", err)
+	}
+	for _, sm := range rm.ScopeMetrics {
+		for _, m := range sm.Metrics {
+			if m.Name == "kn.revision.activation.duration" {
+				hist := m.Data.(metricdata.Histogram[float64])
+				if len(hist.DataPoints) == 1 && hist.DataPoints[0].Count != 1 {
+					t.Fatalf("expected histogram count to remain 1 after retained-pod failure recovery, got %d", hist.DataPoints[0].Count)
+				}
+			}
+		}
+	}
 }
 
 func TestResolveScrapeTarget(t *testing.T) {

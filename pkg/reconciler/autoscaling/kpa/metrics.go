@@ -18,6 +18,7 @@ package kpa
 
 import (
 	"context"
+	"time"
 
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
@@ -26,17 +27,22 @@ import (
 
 const scopeName = "knative.dev/serving/pkg/autoscaler"
 
+var activationDurationBounds = []float64{0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 20, 30, 60, 120, 300}
+
 type kpaMetrics struct {
 	opt          otelmetric.MeasurementOption
 	registration otelmetric.Registration
 
-	requestedPods   otelmetric.Int64ObservableGauge
-	actualPods      otelmetric.Int64ObservableGauge
-	notReadyPods    otelmetric.Int64ObservableGauge
-	pendingPods     otelmetric.Int64ObservableGauge
-	terminatingPods otelmetric.Int64ObservableGauge
+	requestedPods      otelmetric.Int64ObservableGauge
+	actualPods         otelmetric.Int64ObservableGauge
+	notReadyPods       otelmetric.Int64ObservableGauge
+	pendingPods        otelmetric.Int64ObservableGauge
+	terminatingPods    otelmetric.Int64ObservableGauge
+	activationDuration otelmetric.Float64Histogram
 
-	pc podCounts
+	pc                        podCounts
+	pendingActivationStart    time.Time
+	lastRecordedActivationKey string
 }
 
 func (m *kpaMetrics) callback(ctx context.Context, o otelmetric.Observer) error {
@@ -101,6 +107,13 @@ func newMetrics(mp otelmetric.MeterProvider, attrs attribute.Set) *kpaMetrics {
 		otelmetric.WithUnit("{pod}"),
 	))
 
+	m.activationDuration = must(meter.Float64Histogram(
+		"kn.revision.activation.duration",
+		otelmetric.WithDescription("Time taken for a scaled-to-zero revision to activate and become ready"),
+		otelmetric.WithUnit("s"),
+		otelmetric.WithExplicitBucketBoundaries(activationDurationBounds...),
+	))
+
 	m.registration = must(meter.RegisterCallback(m.callback,
 		m.requestedPods,
 		m.actualPods,
@@ -123,6 +136,30 @@ func (m *kpaMetrics) Record(pc podCounts) {
 	}
 
 	m.pc = pc
+}
+
+func (m *kpaMetrics) notePendingActivation(start time.Time) time.Time {
+	if !m.pendingActivationStart.IsZero() {
+		return m.pendingActivationStart
+	}
+	if start.IsZero() {
+		start = time.Now()
+	}
+	m.pendingActivationStart = start
+	return start
+}
+
+func (m *kpaMetrics) RecordActivationDuration(ctx context.Context, key string, d time.Duration) {
+	if m == nil {
+		return
+	}
+	if key != "" {
+		if m.lastRecordedActivationKey == key {
+			return
+		}
+		m.lastRecordedActivationKey = key
+	}
+	m.activationDuration.Record(ctx, max(d.Seconds(), 0), m.opt)
 }
 
 func must[T any](t T, err error) T {
