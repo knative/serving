@@ -22,7 +22,7 @@ metadata:
     app.kubernetes.io/name: knative-serving
     app.kubernetes.io/version: devel
   annotations:
-    knative.dev/example-checksum: "dce21998"
+    knative.dev/example-checksum: "bb388948"
 data:
   _example: |
     ################################
@@ -84,6 +84,13 @@ data:
     # Must be greater than 1.0.
     # NOTE: Only one metric can be used for autoscaling a Revision.
     requests-per-second-target-default: "200"
+
+    # target-utilization-percentage specifies the percentage of the target value
+    # (for example requests-per-second-target-default when scaling on RPS) that
+    # the Autoscaler tries to maintain in a stable state, unless overridden by
+    # the "autoscaling.knative.dev/target-utilization-percentage" annotation.
+    # Must be in the [1, 100] range.
+    target-utilization-percentage: "70"
 
     # The target burst capacity specifies the size of burst in concurrent
     # requests that the system operator expects the system will receive.
@@ -167,6 +174,13 @@ data:
     # that should be used if none is specified. If omitted,
     # the Knative Pod Autoscaler (KPA) is used by default.
     pod-autoscaler-class: "kpa.autoscaling.knative.dev"
+
+    # pod-autoscaler-metric specifies the cluster-wide default scaling metric
+    # applied when a Revision does not specify the "autoscaling.knative.dev/metric"
+    # annotation and uses the configured pod-autoscaler-class.
+    # When empty, the class default is used ("concurrency" for KPA, "cpu" for HPA).
+    # Supported values for KPA are "concurrency" and "rps".
+    pod-autoscaler-metric: ""
 
     # The capacity of a single activator task.
     # The `unit` is one concurrent request proxied by the activator.
