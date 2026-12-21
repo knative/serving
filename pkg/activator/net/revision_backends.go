@@ -63,14 +63,20 @@ import (
 // ClusterIPDest will be set to non empty string and Dests will be nil. Otherwise Dests will be set
 // to a slice of healthy l4 dests for reaching the revision.
 type revisionDestsUpdate struct {
-	Rev           types.NamespacedName
-	ClusterIPDest string
-	Dests         sets.Set[string]
+	Rev              types.NamespacedName
+	ClusterIPDest    string
+	Dests            sets.Set[string]
+	UsePassthroughLb bool
 }
 
 type dests struct {
 	ready    sets.Set[string]
 	notReady sets.Set[string]
+}
+
+type networkMeshConfig struct {
+	usePassthroughLb bool
+	meshMode         netcfg.MeshCompatibilityMode
 }
 
 func (d dests) becameNonReady(prev dests) sets.Set[string] {
@@ -118,6 +124,7 @@ type revisionWatcher struct {
 
 	transport     http.RoundTripper
 	destsCh       chan dests
+	netCfgCh      chan networkMeshConfig
 	serviceLister corev1listers.ServiceLister
 	logger        *zap.SugaredLogger
 
@@ -159,6 +166,7 @@ func newRevisionWatcher(ctx context.Context, rev types.NamespacedName, protocol 
 		done:                    make(chan struct{}),
 		transport:               transport,
 		destsCh:                 destsCh,
+		netCfgCh:                make(chan networkMeshConfig, 1),
 		serviceLister:           serviceLister,
 		podsAddressable:         true, // By default we presume we can talk to pods directly.
 		usePassthroughLb:        usePassthroughLb,
@@ -311,7 +319,12 @@ func (rw *revisionWatcher) sendUpdate(clusterIP string, dests sets.Set[string]) 
 	case <-rw.stopCh:
 		return
 	default:
-		rw.updateCh <- revisionDestsUpdate{Rev: rw.rev, ClusterIPDest: clusterIP, Dests: dests}
+		rw.updateCh <- revisionDestsUpdate{
+			Rev:              rw.rev,
+			ClusterIPDest:    clusterIP,
+			Dests:            dests,
+			UsePassthroughLb: rw.usePassthroughLb,
+		}
 	}
 }
 
@@ -440,16 +453,33 @@ func (rw *revisionWatcher) run(probeFrequency time.Duration) {
 			tickCh = nil
 		}
 
+		var cfgChangedWithDests bool
 		select {
 		case <-rw.stopCh:
 			return
 		case x := <-rw.destsCh:
 			rw.logger.Debugf("Updating Endpoints: ready backends: %d, not-ready backends: %d", len(x.ready), len(x.notReady))
 			prevDests, curDests = curDests, x
+		case cfg := <-rw.netCfgCh:
+			if rw.usePassthroughLb == cfg.usePassthroughLb && rw.meshMode == cfg.meshMode {
+				continue
+			}
+			cfgChangedWithDests = rw.clusterIPHealthy || len(rw.healthyPods) > 0
+			rw.usePassthroughLb = cfg.usePassthroughLb
+			rw.meshMode = cfg.meshMode
+			rw.podsAddressable = true
+			rw.clusterIPHealthy = false
+			rw.healthyPods = nil
 		case <-tickCh:
 		}
 
 		rw.checkDests(curDests, prevDests)
+		if cfgChangedWithDests && !rw.clusterIPHealthy && len(rw.healthyPods) == 0 &&
+			(len(curDests.ready) > 0 || len(curDests.notReady) > 0) {
+			// Ensure previously published destinations (e.g. ClusterIP) are invalidated
+			// when reprobing under the new configuration finds no healthy backends.
+			rw.sendUpdate("", nil)
+		}
 	}
 }
 
@@ -529,6 +559,29 @@ func newRevisionBackendsManagerWithProbeFrequency(ctx context.Context, tr http.R
 // Returns channel where destination updates are sent to.
 func (rbm *revisionBackendsManager) updates() <-chan revisionDestsUpdate {
 	return rbm.updateCh
+}
+
+func (rbm *revisionBackendsManager) updateNetworkConfig(usePassthroughLb bool, meshMode netcfg.MeshCompatibilityMode) {
+	rbm.revisionWatchersMux.Lock()
+	defer rbm.revisionWatchersMux.Unlock()
+
+	if rbm.usePassthroughLb == usePassthroughLb && rbm.meshMode == meshMode {
+		return
+	}
+	rbm.usePassthroughLb = usePassthroughLb
+	rbm.meshMode = meshMode
+
+	cfg := networkMeshConfig{
+		usePassthroughLb: usePassthroughLb,
+		meshMode:         meshMode,
+	}
+	for _, rw := range rbm.revisionWatchers {
+		select {
+		case <-rw.netCfgCh:
+		default:
+		}
+		rw.netCfgCh <- cfg
+	}
 }
 
 func (rbm *revisionBackendsManager) getOrCreateRevisionWatcher(revID types.NamespacedName) (*revisionWatcher, error) {

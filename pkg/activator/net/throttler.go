@@ -161,8 +161,11 @@ type revisionThrottler struct {
 	// it is the l4dest for this revision's private clusterIP.
 	clusterIPTracker *podTracker
 
+	// Effective passthrough LB setting paired with the active trackers/clusterIPTracker.
+	usePassthroughLb bool
+
 	// mux guards the "throttler state" which is the state we use during the
-	// request path. This is: trackers, clusterIPDest.
+	// request path. This is: trackers, clusterIPDest, usePassthroughLb.
 	mux sync.RWMutex
 
 	logger *zap.SugaredLogger
@@ -209,18 +212,18 @@ func noop() {}
 
 // Returns a dest that at the moment of choosing had an open slot
 // for request.
-func (rt *revisionThrottler) acquireDest(ctx context.Context) (func(), *podTracker, bool) {
+func (rt *revisionThrottler) acquireDest(ctx context.Context) (func(), *podTracker, bool, bool) {
 	rt.mux.RLock()
 	defer rt.mux.RUnlock()
 
 	if rt.clusterIPTracker != nil {
-		return noop, rt.clusterIPTracker, true
+		return noop, rt.clusterIPTracker, true, rt.usePassthroughLb
 	}
 	f, lbTracker := rt.lbPolicy(ctx, rt.assignedTrackers)
-	return f, lbTracker, false
+	return f, lbTracker, false, rt.usePassthroughLb
 }
 
-func (rt *revisionThrottler) try(ctx context.Context, function func(dest string, isClusterIP bool) error) error {
+func (rt *revisionThrottler) try(ctx context.Context, function func(dest string, isClusterIP, usePassthroughLb bool) error) error {
 	var ret error
 
 	// Retrying infinitely as long as we receive no dest. Outer semaphore and inner
@@ -230,7 +233,7 @@ func (rt *revisionThrottler) try(ctx context.Context, function func(dest string,
 	for reenqueue {
 		reenqueue = false
 		if err := rt.breaker.Maybe(ctx, func() {
-			cb, tracker, isClusterIP := rt.acquireDest(ctx)
+			cb, tracker, isClusterIP, usePassthroughLb := rt.acquireDest(ctx)
 			if tracker == nil {
 				// This can happen if individual requests raced each other or if pod
 				// capacity was decreased after passing the outer semaphore.
@@ -239,7 +242,7 @@ func (rt *revisionThrottler) try(ctx context.Context, function func(dest string,
 			}
 			defer cb()
 			// We already reserved a guaranteed spot. So just execute the passed functor.
-			ret = function(tracker.dest, isClusterIP)
+			ret = function(tracker.dest, isClusterIP, usePassthroughLb)
 		}); err != nil {
 			return err
 		}
@@ -332,7 +335,7 @@ func (rt *revisionThrottler) updateCapacity(backendCount int) {
 	rt.breaker.UpdateConcurrency(capacity)
 }
 
-func (rt *revisionThrottler) updateThrottlerState(backendCount int, trackers []*podTracker, clusterIPDest *podTracker) {
+func (rt *revisionThrottler) updateThrottlerState(backendCount int, trackers []*podTracker, clusterIPDest *podTracker, usePassthroughLb bool) {
 	rt.logger.Infof("Updating Revision Throttler with: clusterIP = %v, trackers = %d, backends = %d",
 		clusterIPDest, len(trackers), backendCount)
 
@@ -344,6 +347,7 @@ func (rt *revisionThrottler) updateThrottlerState(backendCount int, trackers []*
 		defer rt.mux.Unlock()
 		rt.podTrackers = trackers
 		rt.clusterIPTracker = clusterIPDest
+		rt.usePassthroughLb = usePassthroughLb
 		return clusterIPDest != nil || len(trackers) > 0
 	}() {
 		// If we have an address to target, then pass through an accurate
@@ -444,11 +448,11 @@ func (rt *revisionThrottler) handleUpdate(update revisionDestsUpdate) {
 			trackers = append(trackers, tracker)
 		}
 
-		rt.updateThrottlerState(len(update.Dests), trackers, nil /*clusterIP*/)
+		rt.updateThrottlerState(len(update.Dests), trackers, nil /*clusterIP*/, update.UsePassthroughLb)
 		return
 	}
 
-	rt.updateThrottlerState(len(update.Dests), nil /*trackers*/, newPodTracker(update.ClusterIPDest, nil))
+	rt.updateThrottlerState(len(update.Dests), nil /*trackers*/, newPodTracker(update.ClusterIPDest, nil), update.UsePassthroughLb)
 }
 
 // Throttler load balances requests to revisions based on capacity. When `Run` is called it listens for
@@ -460,6 +464,11 @@ type Throttler struct {
 	ipAddress               string // The IP address of this activator.
 	logger                  *zap.SugaredLogger
 	epsUpdateCh             chan *corev1.Endpoints
+	netCfgMux               sync.Mutex
+	backendsManager         *revisionBackendsManager
+	hasPendingCfg           bool
+	pendingPassLb           bool
+	pendingMeshMode         netcfg.MeshCompatibilityMode
 }
 
 // NewThrottler creates a new Throttler
@@ -498,9 +507,30 @@ func NewThrottler(ctx context.Context, ipAddr string) *Throttler {
 
 // Run starts the throttler and blocks until the context is done.
 func (t *Throttler) Run(ctx context.Context, probeTransport http.RoundTripper, usePassthroughLb bool, meshMode netcfg.MeshCompatibilityMode) {
+	t.netCfgMux.Lock()
+	if t.hasPendingCfg {
+		usePassthroughLb = t.pendingPassLb
+		meshMode = t.pendingMeshMode
+	}
 	rbm := newRevisionBackendsManager(ctx, probeTransport, usePassthroughLb, meshMode)
+	t.backendsManager = rbm
+	t.netCfgMux.Unlock()
 	// Update channel is closed when ctx is done.
 	t.run(rbm.updates())
+}
+
+// UpdateNetworkConfig dynamically applies mesh pod addressability and compatibility mode changes.
+func (t *Throttler) UpdateNetworkConfig(usePassthroughLb bool, meshMode netcfg.MeshCompatibilityMode) {
+	t.netCfgMux.Lock()
+	t.hasPendingCfg = true
+	t.pendingPassLb = usePassthroughLb
+	t.pendingMeshMode = meshMode
+	rbm := t.backendsManager
+	t.netCfgMux.Unlock()
+
+	if rbm != nil {
+		rbm.updateNetworkConfig(usePassthroughLb, meshMode)
+	}
 }
 
 func (t *Throttler) run(updateCh <-chan revisionDestsUpdate) {
@@ -518,8 +548,16 @@ func (t *Throttler) run(updateCh <-chan revisionDestsUpdate) {
 	}
 }
 
-// Try waits for capacity and then executes function, passing in a l4 dest to send a request
+// Try waits for capacity and then executes function, passing in a l4 dest to send a request.
 func (t *Throttler) Try(ctx context.Context, revID types.NamespacedName, function func(dest string, isClusterIP bool) error) error {
+	return t.TryWithConfig(ctx, revID, func(dest string, isClusterIP, _ bool) error {
+		return function(dest, isClusterIP)
+	})
+}
+
+// TryWithConfig waits for capacity and executes function with the destination and the
+// passthrough LB setting paired with that destination selection.
+func (t *Throttler) TryWithConfig(ctx context.Context, revID types.NamespacedName, function func(dest string, isClusterIP, usePassthroughLb bool) error) error {
 	rt, err := t.getOrCreateRevisionThrottler(revID)
 	if err != nil {
 		return err
