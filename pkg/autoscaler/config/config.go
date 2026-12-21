@@ -18,6 +18,7 @@ package config
 
 import (
 	"fmt"
+	"math"
 	"time"
 
 	cm "knative.dev/pkg/configmap"
@@ -112,6 +113,26 @@ func NewConfigFromMap(data map[string]string) (*autoscalerconfig.Config, error) 
 }
 
 func validate(lc *autoscalerconfig.Config) (*autoscalerconfig.Config, error) {
+	// NaN fails every comparison below, so reject it, and infinities, up front.
+	for _, f := range []struct {
+		key   string
+		value float64
+	}{
+		{"max-scale-up-rate", lc.MaxScaleUpRate},
+		{"max-scale-down-rate", lc.MaxScaleDownRate},
+		{"container-concurrency-target-percentage", lc.ContainerConcurrencyTargetFraction},
+		{"container-concurrency-target-default", lc.ContainerConcurrencyTargetDefault},
+		{"requests-per-second-target-default", lc.RPSTargetDefault},
+		{"target-burst-capacity", lc.TargetBurstCapacity},
+		{"panic-window-percentage", lc.PanicWindowPercentage},
+		{"activator-capacity", lc.ActivatorCapacity},
+		{"panic-threshold-percentage", lc.PanicThresholdPercentage},
+	} {
+		if math.IsNaN(f.value) || math.IsInf(f.value, 0) {
+			return nil, fmt.Errorf("%s must be a finite number, was: %v", f.key, f.value)
+		}
+	}
+
 	if lc.ScaleToZeroGracePeriod <= 0 {
 		return nil, fmt.Errorf("scale-to-zero-grace-period must be positive, was: %v", lc.ScaleToZeroGracePeriod)
 	}
