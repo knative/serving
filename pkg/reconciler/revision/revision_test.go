@@ -21,6 +21,7 @@ import (
 	"errors"
 	"math/rand"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -338,9 +339,11 @@ func (r *notResolvedYetResolver) Forget(types.NamespacedName) {}
 type errorResolver struct {
 	err     error
 	cleared bool
+	calls   int
 }
 
 func (r *errorResolver) Resolve(_ *zap.SugaredLogger, _ *v1.Revision, _ k8schain.Options, _ sets.Set[string], _ time.Duration) ([]v1.ContainerStatus, []v1.ContainerStatus, error) {
+	r.calls++
 	return nil, nil, r.err
 }
 
@@ -384,6 +387,122 @@ func TestResolutionFailed(t *testing.T) {
 
 	if !resolver.cleared {
 		t.Fatal("Expected resolver.Clear() to have been called")
+	}
+}
+
+func TestResolutionFailedDeadline(t *testing.T) {
+	innerError := errors.New("image not found")
+	tests := []struct {
+		name string
+		// deadline is the digest-resolution-deadline setting.
+		deadline string
+		// started is how long ago digest resolution started; zero means it has not.
+		started time.Duration
+		// exceeded marks the revision as having already failed past the deadline.
+		exceeded    bool
+		wantErr     bool
+		wantResolve bool
+		wantReason  string
+	}{{
+		name:        "deadline disabled",
+		deadline:    "0s",
+		started:     time.Hour,
+		wantErr:     true,
+		wantResolve: true,
+		wantReason:  v1.ReasonContainerMissing,
+	}, {
+		name:        "deadline not exceeded",
+		deadline:    "5m",
+		started:     time.Minute,
+		wantErr:     true,
+		wantResolve: true,
+		wantReason:  v1.ReasonContainerMissing,
+	}, {
+		name:        "first failure starts the deadline",
+		deadline:    "5m",
+		wantErr:     true,
+		wantResolve: true,
+		wantReason:  v1.ReasonContainerMissing,
+	}, {
+		name:        "deadline exceeded",
+		deadline:    "5m",
+		started:     10 * time.Minute,
+		wantResolve: true,
+		wantReason:  v1.ReasonResolvingDigestsDeadlineExceeded,
+	}, {
+		name:       "already exceeded, e.g. after a controller restart",
+		deadline:   "5m",
+		started:    10 * time.Minute,
+		exceeded:   true,
+		wantReason: v1.ReasonResolvingDigestsDeadlineExceeded,
+	}, {
+		name:        "already exceeded, deadline raised",
+		deadline:    "1h",
+		started:     10 * time.Minute,
+		exceeded:    true,
+		wantErr:     true,
+		wantResolve: true,
+		wantReason:  v1.ReasonContainerMissing,
+	}, {
+		name:        "already exceeded, deadline disabled",
+		deadline:    "0s",
+		started:     10 * time.Minute,
+		exceeded:    true,
+		wantErr:     true,
+		wantResolve: true,
+		wantReason:  v1.ReasonContainerMissing,
+	}}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			resolver := &errorResolver{err: innerError}
+			deploymentCM := testDeploymentCM()
+			deploymentCM.Data["digest-resolution-deadline"] = tc.deadline
+			ctx, _, _, controller, _ := newTestController(t, []*corev1.ConfigMap{deploymentCM}, func(r *Reconciler) {
+				r.resolver = resolver
+			})
+
+			rev := testRevision(testPodSpec())
+			// The deadline is measured from when resolution started, not from creation.
+			rev.CreationTimestamp = metav1.NewTime(time.Now().Add(-24 * time.Hour))
+			rev.Status.InitializeConditions()
+			if tc.started > 0 {
+				rev.Status.MarkResourcesAvailableUnknown(v1.ReasonResolvingDigests, "")
+				for i := range rev.Status.Conditions {
+					if rev.Status.Conditions[i].Type == v1.RevisionConditionResourcesAvailable {
+						rev.Status.Conditions[i].LastTransitionTime = apis.VolatileTime{Inner: metav1.NewTime(time.Now().Add(-tc.started))}
+					}
+				}
+			}
+			if tc.exceeded {
+				// The previous reconcile already observed this generation.
+				rev.Status.ObservedGeneration = rev.Generation
+				rev.Status.MarkContainerHealthyFalse(v1.ReasonResolvingDigestsDeadlineExceeded, "Image digests were not resolved within 5m0s: "+innerError.Error())
+			}
+			fakeservingclient.Get(ctx).ServingV1().Revisions(rev.Namespace).Create(ctx, rev, metav1.CreateOptions{})
+			fakerevisioninformer.Get(ctx).Informer().GetIndexer().Add(rev)
+
+			if err := controller.Reconciler.Reconcile(ctx, KeyOrDie(rev)); (err != nil) != tc.wantErr {
+				t.Fatalf("Reconcile() = %v, wantErr = %v", err, tc.wantErr)
+			}
+			if gotResolve := resolver.calls > 0; gotResolve != tc.wantResolve {
+				t.Errorf("Resolve() called = %v, want %v", gotResolve, tc.wantResolve)
+			}
+
+			rev, err := fakeservingclient.Get(ctx).ServingV1().Revisions(rev.Namespace).Get(ctx, rev.Name, metav1.GetOptions{})
+			if err != nil {
+				t.Fatal("Couldn't get revision:", err)
+			}
+
+			for _, ct := range []apis.ConditionType{v1.RevisionConditionContainerHealthy, v1.RevisionConditionReady} {
+				if got := rev.Status.GetCondition(ct); !got.IsFalse() || got.Reason != tc.wantReason || !strings.Contains(got.Message, innerError.Error()) {
+					t.Errorf("%s condition = %#v, want False with reason %q and message containing %q", ct, got, tc.wantReason, innerError)
+				}
+			}
+			if got := rev.Status.GetCondition(v1.RevisionConditionResourcesAvailable); !got.IsUnknown() || got.Reason != v1.ReasonResolvingDigests {
+				t.Errorf("ResourcesAvailable condition = %#v, want Unknown with reason %q", got, v1.ReasonResolvingDigests)
+			}
+		})
 	}
 }
 
