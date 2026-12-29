@@ -19,6 +19,7 @@ package v1
 import (
 	"context"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"knative.dev/pkg/apis"
 	"knative.dev/serving/pkg/apis/serving"
 )
@@ -48,6 +49,9 @@ func (c *Configuration) SetDefaults(ctx context.Context) {
 		prevSpec = &prev.Spec
 		ctx = WithPreviousConfigurationSpec(ctx, prevSpec)
 	}
+	if apis.IsInCreate(ctx) && metav1.GetControllerOf(c) == nil {
+		ctx = withSecurityDefaults(ctx)
+	}
 
 	c.Spec.SetDefaults(apis.WithinSpec(ctx))
 
@@ -65,6 +69,9 @@ func (cs *ConfigurationSpec) SetDefaults(ctx context.Context) {
 			// Skip defaulting, to avoid suggesting changes that would conflict with
 			// "BYO RevisionName".
 			return
+		}
+		if prev.Template.hasSecurityDefaults(ctx) {
+			ctx = withSecurityDefaults(ctx)
 		}
 	}
 	cs.Template.SetDefaults(ctx)

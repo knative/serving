@@ -39,6 +39,7 @@ func TestFeaturesConfigurationFromFile(t *testing.T) {
 	}
 
 	want := defaultFeaturesConfig()
+	want.SecurePodDefaultsUnset = false // The example sets it.
 	if diff := cmp.Diff(want, got); diff != "" {
 		t.Error("Example does not represent default config: diff(-want,+got)\n", diff)
 	}
@@ -753,11 +754,9 @@ func TestFeaturesConfiguration(t *testing.T) {
 			"secure-pod-defaults": "Disabled",
 		},
 	}, {
-		name:    "invalid secure-pod-defaults value",
-		wantErr: false,
-		wantFeatures: defaultWith(&Features{
-			SecurePodDefaults: Disabled,
-		}),
+		name:         "invalid secure-pod-defaults value",
+		wantErr:      false,
+		wantFeatures: defaultFeaturesConfig(),
 		data: map[string]string{
 			"secure-pod-defaults": "InvalidValue",
 		},
@@ -823,9 +822,10 @@ func defaultWith(p *Features) *Features {
 	pType := reflect.ValueOf(p).Elem()
 	fType := reflect.ValueOf(f).Elem()
 	for i := range pType.NumField() {
-		if pType.Field(i).Interface().(Flag) != "" {
+		if flag, ok := pType.Field(i).Interface().(Flag); ok && flag != "" {
 			fType.Field(i).Set(pType.Field(i))
 		}
 	}
+	f.SecurePodDefaultsUnset = p.SecurePodDefaults == ""
 	return f
 }

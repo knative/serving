@@ -23,7 +23,9 @@ import (
 	"strconv"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/sets"
 	"knative.dev/pkg/apis"
 	"knative.dev/pkg/kmeta"
@@ -38,7 +40,36 @@ func (r *Revision) SetDefaults(ctx context.Context) {
 	if apis.IsInUpdate(ctx) {
 		return
 	}
+	if apis.IsInCreate(ctx) && metav1.GetControllerOf(r) == nil {
+		ctx = withSecurityDefaults(ctx)
+	}
 	r.Spec.SetDefaults(apis.WithinSpec(ctx))
+}
+
+type securityDefaultsKey struct{}
+
+// withSecurityDefaults notes that the template gets the security defaults also if
+// secure-pod-defaults is not configured. This is the case for new objects, and for
+// updates of objects which already have these defaults.
+//
+// The template of an older object may need privileges which the defaults take away.
+// There is no such note for it, neither in the webhook nor in the controllers, which
+// set defaults on the objects they read. Otherwise an upgrade would create a new
+// Revision for every Service, and restart the Pods of the existing Revisions.
+//
+// If an object belongs to another one, then its template is a copy. It does not get
+// other defaults than the original.
+func withSecurityDefaults(ctx context.Context) context.Context {
+	return context.WithValue(ctx, securityDefaultsKey{}, struct{}{})
+}
+
+// hasSecurityDefaults returns whether withSecurityDefaults would not change the template.
+func (rts *RevisionTemplateSpec) hasSecurityDefaults(ctx context.Context) bool {
+	want := rts.DeepCopy()
+	want.SetDefaults(ctx)
+	got := want.DeepCopy()
+	want.SetDefaults(withSecurityDefaults(ctx))
+	return equality.Semantic.DeepEqual(got, want)
 }
 
 // SetDefaults implements apis.Defaultable
@@ -90,6 +121,12 @@ func (rs *RevisionSpec) SetDefaults(ctx context.Context) {
 	applyDefaultContainerNames(rs.PodSpec.InitContainers, containerNames, defaultInitContainerName)
 	for idx := range rs.PodSpec.Containers {
 		rs.applyDefault(ctx, &rs.PodSpec.Containers[idx], cfg)
+	}
+
+	if cfg.Features.SecurePodDefaultsUnset && ctx.Value(securityDefaultsKey{}) == nil {
+		return
+	}
+	for idx := range rs.PodSpec.Containers {
 		rs.defaultSecurityContext(rs.PodSpec.SecurityContext, &rs.PodSpec.Containers[idx], cfg)
 	}
 	for idx := range rs.PodSpec.InitContainers {

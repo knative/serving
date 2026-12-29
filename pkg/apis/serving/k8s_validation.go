@@ -21,7 +21,6 @@ import (
 	"fmt"
 	"math"
 	"path"
-	"slices"
 	"strings"
 
 	"github.com/google/go-containerregistry/pkg/name"
@@ -1016,7 +1015,8 @@ func warnDefaultContainerSecurityContext(ctx context.Context, psc *corev1.PodSec
 	}
 
 	// if the user has explicitly enabled the feature, we don't need to warn
-	if slices.Contains([]config.Flag{config.Enabled, config.AllowRootBounded}, config.FromContextOrDefaults(ctx).Features.SecurePodDefaults) {
+	features := config.FromContextOrDefaults(ctx).Features
+	if features.SecurePodDefaults != config.Disabled && !features.SecurePodDefaultsUnset {
 		return nil
 	}
 

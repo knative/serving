@@ -22,7 +22,7 @@ metadata:
     app.kubernetes.io/component: controller
     app.kubernetes.io/version: devel
   annotations:
-    knative.dev/example-checksum: "2ce43e90"
+    knative.dev/example-checksum: "8c5dc738"
 data:
   _example: |-
     ################################
@@ -48,7 +48,11 @@ data:
     # to RuntimeDefault and drops all capabilities
     # Enabled - Enforces security defaults; sets seccompProfile to RuntimeDefault, drops all capabilities,
     # and sets runAsNonRoot to true if not already specified.
-    secure-pod-defaults: "disabled"
+    #
+    # If this is not set, then AllowRootBounded applies to new Services and Configurations
+    # only. Those which exist already, for example before an upgrade, stay as they are.
+    # An explicit value applies to all.
+    secure-pod-defaults: "AllowRootBounded"
 
     # Indicates whether multi container support is enabled
     #
