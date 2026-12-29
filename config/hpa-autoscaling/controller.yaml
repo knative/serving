@@ -45,7 +45,7 @@ spec:
               topologyKey: kubernetes.io/hostname
             weight: 100
 
-      serviceAccountName: controller
+      serviceAccountName: autoscaler-hpa
       containers:
       - name: autoscaler-hpa
         # This is the Go import path for the binary that is containerized
