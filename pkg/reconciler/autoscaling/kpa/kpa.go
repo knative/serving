@@ -268,8 +268,9 @@ func cast[T any](x any, ok bool) (T, bool) {
 	return val, false
 }
 
-// computeActiveCondition updates the status of a PA given the current scale (got), desired scale (want)
-// active threshold (min), and the current status, as per the following table:
+// computeActiveCondition updates the status of a PA given the current scale (got),
+// desired scale (want), active threshold (min), and current status. For rows
+// marked active below, the PA stays activating until the scale target is initialized.
 //
 //	| Want | Got    | min   | Status     | New status |
 //	| 0    | <any>  | <any> | <any>      | inactive   |
@@ -303,25 +304,21 @@ func computeActiveCondition(ctx context.Context, pa *autoscalingv1alpha1.PodAuto
 			pa.Status.MarkInactive(noTrafficReason, "The target is not receiving traffic.")
 		}
 
-	case pc.ready < minReady:
-		if pc.want > 0 || !pa.Status.IsInactive() {
+	case pc.want > 0 || !pa.Status.IsInactive():
+		// Starting the idle window before the SKS publishes its endpoints
+		// can deactivate the PA before the activation deadline.
+		if pc.ready >= minReady && pa.Status.IsScaleTargetInitialized() {
+			pa.Status.MarkActive()
+		} else {
 			pa.Status.MarkActivating(
 				"Queued", "Requests to the target are being buffered as resources are provisioned.")
-		} else {
-			// This is for the initialScale 0 case. In the first iteration, minReady is 0,
-			// but for the following iterations, minReady is 1. pc.want will continue being
-			// -1 until we start receiving metrics, so we will end up here.
-			// Even though PA is already been marked as inactive in the first iteration, we
-			// still need to set it again. Otherwise reconciliation will fail with NewObservedGenFailure
-			// because we cannot go through one iteration of reconciliation without setting
-			// some status.
-			pa.Status.MarkInactive(noTrafficReason, "The target is not receiving traffic.")
 		}
 
-	case pc.ready >= minReady:
-		if pc.want > 0 || !pa.Status.IsInactive() {
-			pa.Status.MarkActive()
-		}
+	case pc.ready < minReady:
+		// After initial scale zero, minReady becomes 1 but the desired scale
+		// stays unknown until metrics arrive. Reassert the inactive condition
+		// to avoid NewObservedGenFailure on a reconcile without a status update.
+		pa.Status.MarkInactive(noTrafficReason, "The target is not receiving traffic.")
 	}
 }
 

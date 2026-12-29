@@ -25,6 +25,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	// These are the fake informers we want setup.
@@ -232,6 +233,42 @@ func markResourceNotOwned(rType, name string) PodAutoscalerOption {
 	return func(pa *autoscalingv1alpha1.PodAutoscaler) {
 		pa.Status.MarkResourceNotOwned(rType, name)
 	}
+}
+
+func TestInitialScaleWaitsForSKSAfterStableWindow(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := config.ToContext(t.Context(), defaultConfig())
+		pa := kpa(testNamespace, testRevision, WithPAStatusService(testRevision),
+			WithPASKSNotReady(""), WithWindowAnnotation(paStableWindow.String()))
+		proxySKS := sks(testNamespace, testRevision, WithProxyMode, WithPrivateService, WithPubService)
+		sc := &scaler{enqueueCB: func(interface{}, time.Duration) {}}
+
+		// The pod is ready before the SKS has published its endpoints.
+		computeActiveCondition(ctx, pa, podCounts{want: 1, ready: 1})
+
+		// Traffic is idle for a stable window, well within the progress deadline.
+		time.Sleep(paStableWindow)
+		want, apply := sc.handleScaleToZero(ctx, pa, proxySKS, 0)
+		if apply {
+			t.Fatal("unexpected scale to zero during initial activation")
+		}
+		counts := podCounts{want: int(want), ready: 1}
+		computeActiveCondition(ctx, pa, counts)
+
+		var rev v1.RevisionStatus
+		rev.InitializeConditions()
+		rev.PropagateAutoscalerStatus(&pa.Status)
+		if got := rev.GetCondition(v1.RevisionConditionReady); !got.IsUnknown() {
+			t.Fatalf("Revision Ready while waiting for SKS = %v, want Unknown", got)
+		}
+
+		pa.Status.MarkSKSReady()
+		computeActiveCondition(ctx, pa, counts)
+		rev.PropagateAutoscalerStatus(&pa.Status)
+		if got := rev.GetCondition(v1.RevisionConditionReady); !got.IsTrue() {
+			t.Errorf("Revision Ready after SKS becomes ready = %v, want True", got)
+		}
+	})
 }
 
 func TestReconcile(t *testing.T) {
@@ -499,14 +536,14 @@ func TestReconcile(t *testing.T) {
 			preciseReady...),
 		WantStatusUpdates: []clientgotesting.UpdateActionImpl{{
 			Object: kpa(testNamespace, testRevision, withScales(defaultScale, defaultScale),
-				WithPASKSNotReady(""), WithTraffic,
+				WithPASKSNotReady(""), WithBufferedTraffic,
 				WithPAMetricsService(privateSvc), WithPAStatusService(testRevision), WithObservedGeneration(1)),
 		}},
 	}, {
 		Name: "ready pods initialize scale target when sks becomes ready",
 		Key:  key,
 		Objects: append([]runtime.Object{
-			kpa(testNamespace, testRevision, WithPASKSNotReady(""), WithTraffic,
+			kpa(testNamespace, testRevision, WithPASKSNotReady(""), WithBufferedTraffic,
 				WithPAMetricsService(privateSvc), withScales(defaultScale, defaultScale),
 				WithPAStatusService(testRevision), WithObservedGeneration(1)),
 			sks(testNamespace, testRevision, WithDeployRef(deployName), WithSKSReady,
