@@ -32,6 +32,9 @@ func (s *Service) SetDefaults(ctx context.Context) {
 		prevSpec = &prev.Spec
 		ctx = WithPreviousConfigurationSpec(ctx, &prev.Spec.ConfigurationSpec)
 	}
+	if apis.IsInCreate(ctx) {
+		ctx = withSecurityDefaults(ctx)
+	}
 
 	s.Spec.SetDefaults(apis.WithinSpec(ctx))
 	serving.SetUserInfo(ctx, prevSpec, &s.Spec, s)

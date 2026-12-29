@@ -38,7 +38,7 @@ const (
 	// eg. allow a client to control behavior with an annotation or allow a new value through validation.
 	Allowed Flag = "Allowed"
 	// AllowRootBounded is used by secure-pod-defaults to apply secure defaults without enforcing strict policies;
-	// sets RunAsNonRoot to true if not already specified
+	// unlike Enabled, it does not set RunAsNonRoot
 	AllowRootBounded Flag = "AllowRootBounded"
 )
 
@@ -108,10 +108,11 @@ func defaultFeaturesConfig() *Features {
 		PodSpecInitContainers:            Disabled,
 		PodSpecDNSPolicy:                 Disabled,
 		PodSpecDNSConfig:                 Disabled,
-		SecurePodDefaults:                Disabled,
+		SecurePodDefaults:                AllowRootBounded,
 		TagHeaderBasedRouting:            Disabled,
 		AutoDetectHTTP2:                  Disabled,
 		DomainMappingDirectRouteTraffic:  Disabled,
+		SecurePodDefaultsUnset:           true,
 	}
 }
 
@@ -126,7 +127,7 @@ func NewFeaturesConfigFromMap(data map[string]string) (*Features, error) {
 		asFlag("multi-container", &nc.MultiContainer),
 		asFlag("multi-container-probing", &nc.MultiContainerProbing),
 		asFlag("queueproxy.resource-defaults", &nc.QueueProxyResourceDefaults),
-		asSecurePodDefaultsFlag("secure-pod-defaults", &nc.SecurePodDefaults),
+		asSecurePodDefaultsFlag("secure-pod-defaults", &nc.SecurePodDefaults, &nc.SecurePodDefaultsUnset),
 		asFlag("tag-header-based-routing", &nc.TagHeaderBasedRouting),
 		asFlag(FeatureContainerSpecAddCapabilities, &nc.ContainerSpecAddCapabilities),
 		asFlag(FeaturePodSpecAffinity, &nc.PodSpecAffinity),
@@ -199,6 +200,11 @@ type Features struct {
 	TagHeaderBasedRouting            Flag
 	AutoDetectHTTP2                  Flag
 	DomainMappingDirectRouteTraffic  Flag
+
+	// SecurePodDefaultsUnset is true if secure-pod-defaults is not configured. The
+	// default value then applies only to new Services and Configurations, so that
+	// an upgrade does not take privileges away from existing workloads.
+	SecurePodDefaultsUnset bool
 }
 
 // asFlag parses the value at key as a Flag into the target, if it exists.
@@ -218,13 +224,14 @@ func asFlag(key string, target *Flag) cm.ParseFunc {
 }
 
 // asSecurePodDefaultsFlag parses the value at key as a Flag into the target, if it exists.
-// Accepts Enabled, Disabled, Allowed, and SecureDefaultsOverridable values.
-func asSecurePodDefaultsFlag(key string, target *Flag) cm.ParseFunc {
+// Accepts Enabled, Disabled, and AllowRootBounded values. Clears unset if there is one of them.
+func asSecurePodDefaultsFlag(key string, target *Flag, unset *bool) cm.ParseFunc {
 	return func(data map[string]string) error {
 		if raw, ok := data[key]; ok {
 			for _, flag := range []Flag{Disabled, AllowRootBounded, Enabled} {
 				if strings.EqualFold(raw, string(flag)) {
 					*target = flag
+					*unset = false
 					return nil
 				}
 			}

@@ -149,7 +149,7 @@ toggle_feature kubernetes.podspec-persistent-volume-claim Disabled
 # RUN secure pod defaults test in a separate install.
 toggle_feature secure-pod-defaults Enabled
 go_test_e2e -timeout=3m ./test/e2e/securedefaults "${E2E_TEST_FLAGS[@]}" || failed=1
-toggle_feature secure-pod-defaults Disabled
+toggle_feature secure-pod-defaults AllowRootBounded
 
 # Run HA tests separately as they're stopping core Knative Serving pods.
 # Define short -spoofinterval to ensure frequent probing while stopping pods.

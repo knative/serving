@@ -47,6 +47,15 @@ var (
 			TCPSocket: &corev1.TCPSocketAction{},
 		},
 	}
+	defaultSecurityContext = &corev1.SecurityContext{
+		AllowPrivilegeEscalation: ptr.Bool(false),
+		Capabilities: &corev1.Capabilities{
+			Drop: []corev1.Capability{"ALL"},
+		},
+		SeccompProfile: &corev1.SeccompProfile{
+			Type: corev1.SeccompProfileTypeRuntimeDefault,
+		},
+	}
 	ignoreUnexportedResources = cmpopts.IgnoreUnexported(resource.Quantity{})
 )
 
@@ -161,9 +170,10 @@ func TestRevisionDefaulting(t *testing.T) {
 				PodSpec: corev1.PodSpec{
 					EnableServiceLinks: ptr.Bool(false),
 					Containers: []corev1.Container{{
-						Name:           config.DefaultUserContainerName,
-						Resources:      defaultResources,
-						ReadinessProbe: defaultProbe,
+						Name:            config.DefaultUserContainerName,
+						Resources:       defaultResources,
+						ReadinessProbe:  defaultProbe,
+						SecurityContext: defaultSecurityContext,
 					}},
 				},
 			},
@@ -215,9 +225,10 @@ func TestRevisionDefaulting(t *testing.T) {
 				TimeoutSeconds:       ptr.Int64(300),
 				PodSpec: corev1.PodSpec{
 					Containers: []corev1.Container{{
-						Name:           config.DefaultUserContainerName,
-						Resources:      defaultResources,
-						ReadinessProbe: defaultProbe,
+						Name:            config.DefaultUserContainerName,
+						Resources:       defaultResources,
+						ReadinessProbe:  defaultProbe,
+						SecurityContext: defaultSecurityContext,
 					}},
 					EnableServiceLinks: ptr.Bool(true),
 				},
@@ -240,9 +251,10 @@ func TestRevisionDefaulting(t *testing.T) {
 				TimeoutSeconds:       ptr.Int64(300),
 				PodSpec: corev1.PodSpec{
 					Containers: []corev1.Container{{
-						Name:           config.DefaultUserContainerName,
-						Resources:      defaultResources,
-						ReadinessProbe: defaultProbe,
+						Name:            config.DefaultUserContainerName,
+						Resources:       defaultResources,
+						ReadinessProbe:  defaultProbe,
+						SecurityContext: defaultSecurityContext,
 					}},
 					EnableServiceLinks: ptr.Bool(false),
 				},

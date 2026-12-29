@@ -108,9 +108,18 @@ func withPodSpecSecurityContextEnabled() configOption {
 	}
 }
 
+func withSecurePodDefaultsDisabled() configOption {
+	return func(cfg *config.Config) *config.Config {
+		cfg.Features.SecurePodDefaults = config.Disabled
+		cfg.Features.SecurePodDefaultsUnset = false
+		return cfg
+	}
+}
+
 func withSecurePodDefaultsEnabled() configOption {
 	return func(cfg *config.Config) *config.Config {
 		cfg.Features.SecurePodDefaults = config.Enabled
+		cfg.Features.SecurePodDefaultsUnset = false
 		return cfg
 	}
 }
@@ -118,6 +127,7 @@ func withSecurePodDefaultsEnabled() configOption {
 func withSecurePodDefaultsAllowRootBounded() configOption {
 	return func(cfg *config.Config) *config.Config {
 		cfg.Features.SecurePodDefaults = config.AllowRootBounded
+		cfg.Features.SecurePodDefaultsUnset = false
 		return cfg
 	}
 }
@@ -1530,6 +1540,8 @@ func TestPodSpecFeatureValidation(t *testing.T) {
 				want := &apis.FieldError{}
 				if test.wantError {
 					want = featureData.err
+					// The secure defaults allow a part of securityContext.
+					ctx = config.ToContext(ctx, withSecurePodDefaultsDisabled()(config.FromContextOrDefaults(ctx)))
 				}
 				if test.enableFeature {
 					cfg := config.FromContextOrDefaults(ctx)

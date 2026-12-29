@@ -112,10 +112,11 @@ func TestConfigurationDefaulting(t *testing.T) {
 						PodSpec: corev1.PodSpec{
 							EnableServiceLinks: ptr.Bool(false),
 							Containers: []corev1.Container{{
-								Name:           config.DefaultUserContainerName,
-								Image:          "busybox",
-								Resources:      defaultResources,
-								ReadinessProbe: defaultProbe,
+								Name:            config.DefaultUserContainerName,
+								Image:           "busybox",
+								Resources:       defaultResources,
+								ReadinessProbe:  defaultProbe,
+								SecurityContext: defaultSecurityContext,
 							}},
 						},
 						TimeoutSeconds:       ptr.Int64(config.DefaultRevisionTimeoutSeconds),
