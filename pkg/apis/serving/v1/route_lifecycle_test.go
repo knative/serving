@@ -552,6 +552,14 @@ func TestEndpointNotOwned(t *testing.T) {
 	apistest.CheckConditionFailed(r, RouteConditionIngressReady, t)
 }
 
+func TestIngressNotOwned(t *testing.T) {
+	r := &RouteStatus{}
+	r.InitializeConditions()
+	r.MarkIngressNotOwned("ingress")
+
+	apistest.CheckConditionFailed(r, RouteConditionIngressReady, t)
+}
+
 func TestRouteExternalDomainTLSNotEnabled(t *testing.T) {
 	r := &RouteStatus{}
 	r.InitializeConditions()

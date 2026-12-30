@@ -386,6 +386,9 @@ func (c *Reconciler) deleteOrphanRouteCerts(
 
 	var unusedCerts []*netv1alpha1.Certificate
 	for _, cert := range certs {
+		if !metav1.IsControlledBy(cert, r) {
+			continue
+		}
 		if v, ok := cert.ObjectMeta.Labels[networking.CertificateTypeLabelKey]; ok && v == string(certificateType) {
 			var shouldKeepCert bool
 			for _, dn := range cert.Spec.DNSNames {
