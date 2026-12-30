@@ -72,6 +72,9 @@ func (c *Reconciler) reconcileIngress(
 		return ingress, tc.BuildRollout(), nil
 	} else if err != nil {
 		return nil, nil, err
+	} else if !metav1.IsControlledBy(ingress, r) {
+		r.Status.MarkIngressNotOwned(ingress.Name)
+		return nil, nil, fmt.Errorf("route: %q does not own Ingress: %q", r.Name, ingress.Name)
 	} else {
 		// Ingress exists. We need to compute the rollout spec diff.
 		effectiveRO = c.reconcileRollout(ctx, r, tc, ingress)
@@ -124,7 +127,7 @@ func (c *Reconciler) deleteOrphanedServices(ctx context.Context, r *v1.Route, ac
 	}
 
 	for _, service := range allServices {
-		if active.Has(service.Name) {
+		if active.Has(service.Name) || !metav1.IsControlledBy(service, r) {
 			continue
 		}
 
@@ -133,11 +136,13 @@ func (c *Reconciler) deleteOrphanedServices(ctx context.Context, r *v1.Route, ac
 		}
 
 		// Delete the endpoint if it exists
-		_, err := c.endpointsLister.Endpoints(ns).Get(service.Name)
+		ep, err := c.endpointsLister.Endpoints(ns).Get(service.Name)
 		if apierrs.IsNotFound(err) {
 			continue
 		} else if err != nil {
 			return fmt.Errorf("failed to list endpoint: %w", err)
+		} else if !metav1.IsControlledBy(ep, r) {
+			continue
 		}
 
 		if err := c.kubeclient.CoreV1().Endpoints(ns).Delete(ctx, service.Name, metav1.DeleteOptions{}); err != nil {

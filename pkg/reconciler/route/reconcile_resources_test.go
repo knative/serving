@@ -615,6 +615,37 @@ func TestReconcileIngressClassAnnotation(t *testing.T) {
 	}
 }
 
+func TestReconcileIngressNotOwned(t *testing.T) {
+	var reconciler *Reconciler
+	ctx, _, _, _, cancel := newTestSetup(t, func(r *Reconciler) {
+		reconciler = r
+	})
+	t.Cleanup(cancel)
+
+	r := Route("test-ns", "test-route")
+	tc, tls := testIngressParams(t, r)
+	unowned := &netv1alpha1.Ingress{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "test-route",
+			Namespace: "test-ns",
+		},
+	}
+	if _, err := fakenetworkingclient.Get(ctx).NetworkingV1alpha1().Ingresses("test-ns").Create(ctx, unowned, metav1.CreateOptions{}); err != nil {
+		t.Fatalf("Create unowned Ingress failed: %v", err)
+	}
+	if err := fakeingressinformer.Get(ctx).Informer().GetIndexer().Add(unowned); err != nil {
+		t.Fatalf("Add unowned Ingress to indexer failed: %v", err)
+	}
+
+	if _, _, err := reconciler.reconcileIngress(updateContext(ctx, 0), r, tc, tls, "foo-ingress"); err == nil {
+		t.Fatal("Expected error when existing Ingress is not owned by Route, got nil")
+	}
+	cond := r.Status.GetCondition(v1.RouteConditionIngressReady)
+	if cond == nil || cond.Reason != "NotOwned" {
+		t.Errorf("Expected IngressReady condition with Reason=NotOwned, got %v", cond)
+	}
+}
+
 func updateContext(ctx context.Context, rolloutDurationSecs int) context.Context {
 	cfg := reconcilerTestConfig()
 	cfg.Network.RolloutDurationSecs = rolloutDurationSecs

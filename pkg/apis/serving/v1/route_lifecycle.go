@@ -91,6 +91,13 @@ func (rs *RouteStatus) MarkEndpointNotOwned(name string) {
 		"There is an existing placeholder Endpoint %q that we do not own.", name)
 }
 
+// MarkIngressNotOwned changes the IngressReady status to be false with the reason being that
+// there is a pre-existing ingress with the name we wanted to use.
+func (rs *RouteStatus) MarkIngressNotOwned(name string) {
+	routeCondSet.Manage(rs).MarkFalse(RouteConditionIngressReady, "NotOwned",
+		"There is an existing Ingress %q that we do not own.", name)
+}
+
 // MarkIngressRolloutInProgress changes the IngressReady condition to be unknown to reflect
 // that a gradual rollout of the latest new revision (or stacked revisions) is in progress.
 func (rs *RouteStatus) MarkIngressRolloutInProgress() {

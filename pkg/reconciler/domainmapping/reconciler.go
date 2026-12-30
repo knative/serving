@@ -296,6 +296,9 @@ func (r *Reconciler) reconcileIngress(ctx context.Context, dm *v1beta1.DomainMap
 		return ingress, nil
 	} else if err != nil {
 		return nil, err
+	} else if !metav1.IsControlledBy(ingress, dm) {
+		dm.Status.MarkTargetNotOwned(fmt.Sprintf("DomainMapping %s/%s does not own Ingress %s/%s.", dm.Namespace, dm.Name, ingress.Namespace, ingress.Name))
+		return nil, fmt.Errorf("DomainMapping %s/%s does not own Ingress %s/%s", dm.Namespace, dm.Name, ingress.Namespace, ingress.Name)
 	} else if !equality.Semantic.DeepEqual(ingress.Spec, desired.Spec) ||
 		!equality.Semantic.DeepEqual(ingress.Annotations, desired.Annotations) ||
 		!equality.Semantic.DeepEqual(ingress.Labels, desired.Labels) {
