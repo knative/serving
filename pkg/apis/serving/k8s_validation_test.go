@@ -94,6 +94,13 @@ func withPodSpecTolerationsEnabled() configOption {
 	}
 }
 
+func withPodSpecResourceClaimsEnabled() configOption {
+	return func(cfg *config.Config) *config.Config {
+		cfg.Features.PodSpecResourceClaims = config.Enabled
+		return cfg
+	}
+}
+
 func withPodSpecRuntimeClassNameEnabled() configOption {
 	return func(cfg *config.Config) *config.Config {
 		cfg.Features.PodSpecRuntimeClassName = config.Enabled
@@ -1449,6 +1456,19 @@ func TestPodSpecFeatureValidation(t *testing.T) {
 			Paths:   []string{"runtimeClassName"},
 		},
 		cfgOpts: []configOption{withPodSpecRuntimeClassNameEnabled()},
+	}, {
+		name: "ResourceClaims",
+		featureSpec: corev1.PodSpec{
+			ResourceClaims: []corev1.PodResourceClaim{{
+				Name:                      "gpu",
+				ResourceClaimTemplateName: ptr.String("single-gpu"),
+			}},
+		},
+		err: &apis.FieldError{
+			Message: "must not set the field(s)",
+			Paths:   []string{"resourceClaims"},
+		},
+		cfgOpts: []configOption{withPodSpecResourceClaimsEnabled()},
 	}, {
 		name: "PodSpecSecurityContext",
 		featureSpec: corev1.PodSpec{
@@ -3836,6 +3856,57 @@ func TestPodSpecSecurityContextValidation(t *testing.T) {
 			got.Filter(test.errLevel)
 			if diff := cmp.Diff(test.want.Error(), got.Error()); diff != "" {
 				t.Errorf("ValidatePodSecurityContext(-want, +got): \n%s", diff)
+			}
+		})
+	}
+}
+
+func TestContainerResourceClaimsValidation(t *testing.T) {
+	claims := corev1.ResourceRequirements{
+		Claims: []corev1.ResourceClaim{{Name: "gpu"}},
+	}
+	containers := corev1.PodSpec{
+		Containers: []corev1.Container{{Image: "busybox", Resources: claims}},
+	}
+	initContainers := corev1.PodSpec{
+		Containers:     []corev1.Container{{Image: "busybox"}},
+		InitContainers: []corev1.Container{{Name: "init", Image: "busybox", Resources: claims}},
+	}
+
+	tests := []struct {
+		name    string
+		spec    corev1.PodSpec
+		cfgOpts []configOption
+		want    *apis.FieldError
+	}{{
+		name: "container claims with the flag disabled",
+		spec: containers,
+		want: apis.ErrDisallowedFields("containers[0].resources.claims"),
+	}, {
+		name:    "container claims with the flag enabled",
+		spec:    containers,
+		cfgOpts: []configOption{withPodSpecResourceClaimsEnabled()},
+	}, {
+		name:    "init container claims with the flag disabled",
+		spec:    initContainers,
+		cfgOpts: []configOption{withPodSpecInitContainersEnabled()},
+		want:    apis.ErrDisallowedFields("initContainers[0].resources.claims"),
+	}, {
+		name:    "init container claims with the flag enabled",
+		spec:    initContainers,
+		cfgOpts: []configOption{withPodSpecInitContainersEnabled(), withPodSpecResourceClaimsEnabled()},
+	}}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			cfg := config.FromContextOrDefaults(context.Background())
+			for _, opt := range test.cfgOpts {
+				cfg = opt(cfg)
+			}
+			ctx := config.ToContext(context.Background(), cfg)
+			got := ValidatePodSpec(ctx, test.spec).Filter(apis.ErrorLevel)
+			if diff := cmp.Diff(test.want.Error(), got.Error()); diff != "" {
+				t.Errorf("ValidatePodSpec (-want, +got): \n%s", diff)
 			}
 		})
 	}

@@ -651,7 +651,7 @@ func validate(ctx context.Context, container corev1.Container, volumes map[strin
 		errs = errs.Also(validateContainerPorts(container.Ports).ViaField("ports"))
 	}
 	// Resources
-	errs = errs.Also(validateResources(&container.Resources).ViaField("resources"))
+	errs = errs.Also(validateResources(ctx, &container.Resources).ViaField("resources"))
 	// SecurityContext
 	errs = errs.Also(validateSecurityContext(ctx, container.SecurityContext).ViaField("securityContext"))
 	// TerminationMessagePolicy
@@ -666,11 +666,11 @@ func validate(ctx context.Context, container corev1.Container, volumes map[strin
 	return errs
 }
 
-func validateResources(resources *corev1.ResourceRequirements) *apis.FieldError {
+func validateResources(ctx context.Context, resources *corev1.ResourceRequirements) *apis.FieldError {
 	if resources == nil {
 		return nil
 	}
-	return apis.CheckDisallowedFields(*resources, *ResourceRequirementsMask(resources))
+	return apis.CheckDisallowedFields(*resources, *ResourceRequirementsMask(ctx, resources))
 }
 
 func validateCapabilities(ctx context.Context, cap *corev1.Capabilities) *apis.FieldError {

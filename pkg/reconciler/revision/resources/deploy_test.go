@@ -1910,3 +1910,35 @@ func TestMakeDeployment(t *testing.T) {
 		})
 	}
 }
+
+func TestMakePodSpecKeepsResourceClaims(t *testing.T) {
+	podClaims := []corev1.PodResourceClaim{{Name: "gpu", ResourceClaimTemplateName: ptr.String("single-gpu")}}
+	containerClaims := []corev1.ResourceClaim{{Name: "gpu"}}
+
+	rev := revision("bar", "foo",
+		withContainers([]corev1.Container{{
+			Name:           servingContainerName,
+			Image:          "busybox",
+			ReadinessProbe: withTCPReadinessProbe(12345),
+			Resources:      corev1.ResourceRequirements{Claims: containerClaims},
+		}}),
+		WithContainerStatuses([]v1.ContainerStatus{{ImageDigest: "busybox@sha256:deadbeef"}}),
+		func(r *v1.Revision) { r.Spec.ResourceClaims = podClaims })
+
+	got, err := makePodSpec(rev, revConfig())
+	if err != nil {
+		t.Fatal("makePodSpec() =", err)
+	}
+	if diff := cmp.Diff(podClaims, got.ResourceClaims); diff != "" {
+		t.Error("ResourceClaims (-want, +got):", diff)
+	}
+	for _, c := range got.Containers {
+		want := containerClaims
+		if c.Name == QueueContainerName {
+			want = nil
+		}
+		if diff := cmp.Diff(want, c.Resources.Claims); diff != "" {
+			t.Errorf("%s Resources.Claims (-want, +got): %s", c.Name, diff)
+		}
+	}
+}

@@ -653,6 +653,14 @@ spec:
                                   More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
                                 type: object
                                 properties:
+                                  claims:
+                                    description: |-
+                                      This is accessible behind a feature flag - kubernetes.podspec-resourceclaims
+                                    type: array
+                                    items:
+                                      description: This is accessible behind a feature flag - kubernetes.podspec-resourceclaims
+                                      type: object
+                                      x-kubernetes-preserve-unknown-fields: true
                                   limits:
                                     description: |-
                                       Limits describes the maximum amount of compute resources allowed.
@@ -1060,6 +1068,15 @@ spec:
                           description: |-
                             This is accessible behind a feature flag - kubernetes.podspec-priorityclassname
                           type: string
+                        resourceClaims:
+                          description: |-
+                            This is accessible behind a feature flag - kubernetes.podspec-resourceclaims
+                          type: array
+                          items:
+                            description: |-
+                              This is accessible behind a feature flag - kubernetes.podspec-resourceclaims
+                            type: object
+                            x-kubernetes-preserve-unknown-fields: true
                         responseStartTimeoutSeconds:
                           description: |-
                             ResponseStartTimeoutSeconds is the maximum duration in seconds that the request

@@ -92,6 +92,7 @@ func revSpecOverrides(prefixPath string) []entry {
 			{name: "initContainers", flag: config.FeaturePodSpecInitContainers},
 			{name: "nodeSelector", flag: config.FeaturePodSpecNodeSelector},
 			{name: "priorityClassName", flag: config.FeaturePodSpecPriorityClassName},
+			{name: "resourceClaims", flag: config.FeaturePodSpecResourceClaims},
 			{name: "runtimeClassName", flag: config.FeaturePodSpecRuntimeClassName},
 			{name: "schedulerName", flag: config.FeaturePodSpecSchedulerName},
 			{name: "securityContext", flag: config.FeaturePodSpecSecurityContext},
@@ -161,6 +162,10 @@ func revSpecOverrides(prefixPath string) []entry {
 			"limits",
 			"requests",
 		),
+		featureFlagFields: []flagField{{
+			name: "claims",
+			flag: config.FeaturePodSpecResourceClaims,
+		}},
 	}, {
 		path: "containers.env",
 		allowedFields: sets.New(
