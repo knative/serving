@@ -67,6 +67,7 @@ const (
 	FeaturePodSpecNodeSelector              = "kubernetes.podspec-nodeselector"
 	FeaturePodSpecPVClaim                   = "kubernetes.podspec-persistent-volume-claim"
 	FeaturePodSpecPriorityClassName         = "kubernetes.podspec-priorityclassname"
+	FeaturePodSpecResourceClaims            = "kubernetes.podspec-resourceclaims"
 	FeaturePodSpecRuntimeClassName          = "kubernetes.podspec-runtimeclassname"
 	FeaturePodSpecSchedulerName             = "kubernetes.podspec-schedulername"
 	FeaturePodSpecSecurityContext           = "kubernetes.podspec-securitycontext"
@@ -86,6 +87,7 @@ func defaultFeaturesConfig() *Features {
 		PodSpecHostAliases:               Disabled,
 		PodSpecFieldRef:                  Disabled,
 		PodSpecNodeSelector:              Disabled,
+		PodSpecResourceClaims:            Disabled,
 		PodSpecRuntimeClassName:          Disabled,
 		PodSpecSecurityContext:           Disabled,
 		PodSpecShareProcessNamespace:     Disabled,
@@ -147,6 +149,7 @@ func NewFeaturesConfigFromMap(data map[string]string) (*Features, error) {
 		asFlag(FeaturePodSpecNodeSelector, &nc.PodSpecNodeSelector),
 		asFlag(FeaturePodSpecPVClaim, &nc.PodSpecPersistentVolumeClaim),
 		asFlag(FeaturePodSpecPriorityClassName, &nc.PodSpecPriorityClassName),
+		asFlag(FeaturePodSpecResourceClaims, &nc.PodSpecResourceClaims),
 		asFlag(FeaturePodSpecRuntimeClassName, &nc.PodSpecRuntimeClassName),
 		asFlag(FeaturePodSpecSchedulerName, &nc.PodSpecSchedulerName),
 		asFlag(FeaturePodSpecSecurityContext, &nc.PodSpecSecurityContext),
@@ -173,6 +176,7 @@ type Features struct {
 	PodSpecFieldRef                  Flag
 	PodSpecHostAliases               Flag
 	PodSpecNodeSelector              Flag
+	PodSpecResourceClaims            Flag
 	PodSpecRuntimeClassName          Flag
 	PodSpecSecurityContext           Flag
 	PodSpecShareProcessNamespace     Flag

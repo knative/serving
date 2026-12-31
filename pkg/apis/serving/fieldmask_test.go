@@ -20,6 +20,8 @@ import (
 	"context"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
+
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"knative.dev/pkg/kmp"
@@ -825,7 +827,7 @@ func TestResourceRequirementsMask(t *testing.T) {
 	}
 	in := want
 
-	got := ResourceRequirementsMask(in)
+	got := ResourceRequirementsMask(context.Background(), in)
 
 	if &want == &got {
 		t.Error("Input and output share addresses. Want different addresses")
@@ -837,8 +839,35 @@ func TestResourceRequirementsMask(t *testing.T) {
 		t.Error("ResourceRequirementsMask (-want, +got):", diff)
 	}
 
-	if got = ResourceRequirementsMask(nil); got != nil {
+	if got = ResourceRequirementsMask(context.Background(), nil); got != nil {
 		t.Errorf("ResourceRequirementsMask(nil) = %v, want: nil", got)
+	}
+}
+
+func TestResourceClaimsMask(t *testing.T) {
+	podClaims := []corev1.PodResourceClaim{{Name: "gpu", ResourceClaimName: ptr.String("shared-gpu")}}
+	containerClaims := []corev1.ResourceClaim{{Name: "gpu"}}
+
+	for _, flag := range []config.Flag{config.Disabled, config.Allowed, config.Enabled} {
+		t.Run(string(flag), func(t *testing.T) {
+			cfg := config.FromContextOrDefaults(context.Background())
+			cfg.Features.PodSpecResourceClaims = flag
+			ctx := config.ToContext(context.Background(), cfg)
+
+			wantPod, wantContainer := podClaims, containerClaims
+			if flag == config.Disabled {
+				wantPod, wantContainer = nil, nil
+			}
+
+			gotPod := PodSpecMask(ctx, &corev1.PodSpec{ResourceClaims: podClaims}).ResourceClaims
+			if diff := cmp.Diff(wantPod, gotPod); diff != "" {
+				t.Error("PodSpecMask (-want, +got):", diff)
+			}
+			gotContainer := ResourceRequirementsMask(ctx, &corev1.ResourceRequirements{Claims: containerClaims}).Claims
+			if diff := cmp.Diff(wantContainer, gotContainer); diff != "" {
+				t.Error("ResourceRequirementsMask (-want, +got):", diff)
+			}
+		})
 	}
 }
 

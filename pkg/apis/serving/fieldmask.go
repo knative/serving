@@ -251,6 +251,9 @@ func PodSpecMask(ctx context.Context, in *corev1.PodSpec) *corev1.PodSpec {
 	if cfg.Features.PodSpecNodeSelector != config.Disabled {
 		out.NodeSelector = in.NodeSelector
 	}
+	if cfg.Features.PodSpecResourceClaims != config.Disabled {
+		out.ResourceClaims = in.ResourceClaims
+	}
 	if cfg.Features.PodSpecRuntimeClassName != config.Disabled {
 		out.RuntimeClassName = in.RuntimeClassName
 	}
@@ -647,7 +650,7 @@ func EnvFromSourceMask(in *corev1.EnvFromSource) *corev1.EnvFromSource {
 // ResourceRequirementsMask performs a _shallow_ copy of the Kubernetes ResourceRequirements object to a new
 // Kubernetes ResourceRequirements object bringing over only the fields allowed in the Knative API. This
 // does not validate the contents or the bounds of the provided fields.
-func ResourceRequirementsMask(in *corev1.ResourceRequirements) *corev1.ResourceRequirements {
+func ResourceRequirementsMask(ctx context.Context, in *corev1.ResourceRequirements) *corev1.ResourceRequirements {
 	if in == nil {
 		return nil
 	}
@@ -657,6 +660,11 @@ func ResourceRequirementsMask(in *corev1.ResourceRequirements) *corev1.ResourceR
 	// Allowed fields
 	out.Limits = in.Limits
 	out.Requests = in.Requests
+
+	// Feature fields
+	if config.FromContextOrDefaults(ctx).Features.PodSpecResourceClaims != config.Disabled {
+		out.Claims = in.Claims
+	}
 
 	return out
 }

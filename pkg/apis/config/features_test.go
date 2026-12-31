@@ -276,6 +276,33 @@ func TestFeaturesConfiguration(t *testing.T) {
 			"kubernetes.podspec-nodeselector": "Disabled",
 		},
 	}, {
+		name:    "kubernetes.podspec-resourceclaims Allowed",
+		wantErr: false,
+		wantFeatures: defaultWith(&Features{
+			PodSpecResourceClaims: Allowed,
+		}),
+		data: map[string]string{
+			"kubernetes.podspec-resourceclaims": "Allowed",
+		},
+	}, {
+		name:    "kubernetes.podspec-resourceclaims Enabled",
+		wantErr: false,
+		wantFeatures: defaultWith(&Features{
+			PodSpecResourceClaims: Enabled,
+		}),
+		data: map[string]string{
+			"kubernetes.podspec-resourceclaims": "Enabled",
+		},
+	}, {
+		name:    "kubernetes.podspec-resourceclaims Disabled",
+		wantErr: false,
+		wantFeatures: defaultWith(&Features{
+			PodSpecResourceClaims: Disabled,
+		}),
+		data: map[string]string{
+			"kubernetes.podspec-resourceclaims": "Disabled",
+		},
+	}, {
 		name:    "kubernetes.podspec-runtimeclassname Allowed",
 		wantErr: false,
 		wantFeatures: defaultWith(&Features{
