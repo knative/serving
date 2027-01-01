@@ -932,7 +932,7 @@ func TestRevisionTemplateSpecValidation(t *testing.T) {
 			ObjectMeta: metav1.ObjectMeta{
 				Annotations: map[string]string{
 					//nolint
-					serving.QueueSidecarResourcePercentageAnnotationKey: "50mx",
+					serving.QueueSidecarResourcePercentageAnnotationKey: "-50m",
 				},
 			},
 			Spec: RevisionSpec{
@@ -944,7 +944,7 @@ func TestRevisionTemplateSpecValidation(t *testing.T) {
 			},
 		},
 		want: (&apis.FieldError{
-			Message: "invalid value: 50mx",
+			Message: "invalid value: -50m",
 			//nolint
 			Paths: []string{fmt.Sprintf("[%s]", serving.QueueSidecarResourcePercentageAnnotationKey)},
 		}).ViaField("metadata.annotations"),
@@ -976,7 +976,7 @@ func TestRevisionTemplateSpecValidation(t *testing.T) {
 			ObjectMeta: metav1.ObjectMeta{
 				Annotations: map[string]string{
 					serving.QueueSidecarCPUResourceLimitAnnotationKey:                "100mx",
-					serving.QueueSidecarCPUResourceRequestAnnotationKey:              "50mx",
+					serving.QueueSidecarCPUResourceRequestAnnotationKey:              "-50m",
 					serving.QueueSidecarMemoryResourceLimitAnnotationKey:             "1Gi",
 					serving.QueueSidecarMemoryResourceRequestAnnotationKey:           "100Mi",
 					serving.QueueSidecarEphemeralStorageResourceLimitAnnotationKey:   "5Gi",
@@ -995,7 +995,7 @@ func TestRevisionTemplateSpecValidation(t *testing.T) {
 			Message: "invalid value: 100mx",
 			Paths:   []string{fmt.Sprintf("[%s]", serving.QueueSidecarCPUResourceLimitAnnotationKey)},
 		}).Also(&apis.FieldError{
-			Message: "invalid value: 50mx",
+			Message: "invalid value: -50m",
 			Paths:   []string{fmt.Sprintf("[%s]", serving.QueueSidecarCPUResourceRequestAnnotationKey)},
 		})).ViaField("metadata.annotations"),
 	}, {

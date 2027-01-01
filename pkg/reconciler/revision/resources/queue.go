@@ -210,13 +210,13 @@ func computeResourceRequirements(resourceQuantity *resource.Quantity, fraction f
 func resourceFromAnnotation(m map[string]string, key kmap.KeyPriority) (resource.Quantity, bool) {
 	_, v, _ := key.Get(m)
 	q, err := resource.ParseQuantity(v)
-	return q, err == nil
+	return q, err == nil && q.Sign() >= 0
 }
 
 func fractionFromPercentage(m map[string]string, key kmap.KeyPriority) (float64, bool) {
 	_, v, _ := key.Get(m)
 	value, err := strconv.ParseFloat(v, 64)
-	return value / 100, err == nil
+	return value / 100, err == nil && value >= 0
 }
 
 // makeQueueContainer creates the container spec for the queue sidecar.

@@ -213,7 +213,7 @@ func validateQueueSidecarResourceAnnotations(m map[string]string) *apis.FieldErr
 		if !ok {
 			continue
 		}
-		if _, err := resource.ParseQuantity(v); err != nil {
+		if q, err := resource.ParseQuantity(v); err != nil || q.Sign() < 0 {
 			errs = errs.Also(apis.ErrInvalidValue(v, apis.CurrentField).ViaKey(k))
 		}
 	}
