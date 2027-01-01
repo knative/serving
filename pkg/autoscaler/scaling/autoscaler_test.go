@@ -493,6 +493,24 @@ func TestAutoscalerStableModeNoTrafficScaleToZero(t *testing.T) {
 	expectScale(t, a, time.Now(), ScaleResult{0, expectedEBC(10, 75, 0, 1), true})
 }
 
+func TestAutoscalerRPSNoScaleToZeroWhileRequestsInFlight(t *testing.T) {
+	// No request arrived in the stable window, but one is still running.
+	metrics := &metricClient{StableRPS: 0, PanicRPS: 0, StableConcurrency: 1, PanicConcurrency: 1}
+	a, _, _ := newTestAutoscalerWithScalingMetric(10, 75, metrics, "rps", false /*startInPanic*/)
+	expectScale(t, a, time.Now(), ScaleResult{1, expectedEBC(10, 75, 0, 1), true})
+
+	// With no request in flight for the whole stable window, it scales to zero.
+	metrics.SetStableAndPanicConcurrency(0, 0)
+	expectScale(t, a, time.Now(), ScaleResult{0, expectedEBC(10, 75, 0, 1), true})
+}
+
+func TestAutoscalerRPSInFlightRequestsDoNotAddPods(t *testing.T) {
+	// Requests in flight only keep the last pod. The pod count still comes from rps.
+	metrics := &metricClient{StableRPS: 50, PanicRPS: 50, StableConcurrency: 500, PanicConcurrency: 500}
+	a, _, _ := newTestAutoscalerWithScalingMetric(10, 101, metrics, "rps", false /*startInPanic*/)
+	expectScale(t, a, time.Now(), ScaleResult{5, expectedEBC(10, 101, 50, 1), true})
+}
+
 func TestAutoscalerActivationScale(t *testing.T) {
 	metrics := &metricClient{StableConcurrency: 0, PanicConcurrency: 0}
 	a := newTestAutoscalerNoPC(10, 75, metrics)

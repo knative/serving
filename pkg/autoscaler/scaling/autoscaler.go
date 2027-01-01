@@ -256,6 +256,21 @@ func (a *autoscaler) Scale(logger *zap.SugaredLogger, now time.Time) ScaleResult
 		logger.Debug("Operating in stable mode.")
 	}
 
+	// The rps metric only counts requests when they arrive, so a long request
+	// (for example a streamed response) stops counting after it starts. Keep
+	// the last pod while requests are still in flight in the stable window, so
+	// the revision does not scale to zero under a running request.
+	if desiredPodCount == 0 && spec.ScalingMetric == autoscaling.RPS {
+		stableConcurrency, _, err := a.metricClient.StableAndPanicConcurrency(metricKey, now)
+		if err == nil && stableConcurrency > 0 {
+			if debugEnabled {
+				desugared.Debug(fmt.Sprintf(
+					"Keeping 1 pod: no requests arrived but stable concurrency is %0.3f", stableConcurrency))
+			}
+			desiredPodCount = 1
+		}
+	}
+
 	// Delay scale down decisions if reachable and if a ScaleDownDelay was specified.
 	// We only do this if there's a non-nil delayWindow because although a
 	// one-element delay window is _almost_ the same as no delay at all, it is
