@@ -159,7 +159,7 @@ jobs:
         path: ~/artifacts
 
     - name: setup kind
-      uses: chainguard-dev/actions/setup-kind@bbb428f1a42b0388ce210392be3bc4d993b05347 # main
+      uses: chainguard-dev/actions/setup-kind@ede5f53dd263fd03e8f640b9069324ba3bcc761f # main
       with:
         k8s-version: ${{ matrix.k8s-version }}
         kind-worker-count: 4
@@ -207,7 +207,7 @@ jobs:
           --ingress-class=${{ matrix.ingress-class || matrix.ingress }}.ingress.networking.knative.dev \
           ${{ matrix.test-flags }}
 
-    - uses: chainguard-dev/actions/kind-diag@2993c8809dbe6a42dd25a9029084911611d971d2 # v1.8.3
+    - uses: chainguard-dev/actions/kind-diag@0863f45219c1d06a5b4e5673ac9c479e0c584fa3 # v1.8.8
       # Only upload logs on failure.
       if: ${{ failure() }}
       with:
