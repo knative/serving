@@ -3431,6 +3431,16 @@ func TestVolumeValidation(t *testing.T) {
 		},
 		want: apis.ErrInvalidValue("@@@", "name"),
 	}, {
+		name: "no name and disabled source both reported",
+		v: corev1.Volume{
+			VolumeSource: corev1.VolumeSource{
+				HostPath: &corev1.HostPathVolumeSource{Path: "/tmp"},
+			},
+		},
+		want: (&apis.FieldError{Message: "HostPath volume support is disabled, but found HostPath volume "}).
+			Also(apis.ErrMissingField("name")).
+			Also(apis.ErrDisallowedFields("hostPath")),
+	}, {
 		name: "secret missing keyToPath values",
 		v: corev1.Volume{
 			Name: "foo",

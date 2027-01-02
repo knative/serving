@@ -144,9 +144,9 @@ func validateVolume(ctx context.Context, volume corev1.Volume) *apis.FieldError 
 	}
 	errs = errs.Also(apis.CheckDisallowedFields(volume, *VolumeMask(ctx, &volume)))
 	if volume.Name == "" {
-		errs = apis.ErrMissingField("name")
+		errs = errs.Also(apis.ErrMissingField("name"))
 	} else if len(validation.IsDNS1123Label(volume.Name)) != 0 {
-		errs = apis.ErrInvalidValue(volume.Name, "name")
+		errs = errs.Also(apis.ErrInvalidValue(volume.Name, "name"))
 	}
 	vs := volume.VolumeSource
 	errs = errs.Also(apis.CheckDisallowedFields(vs, *VolumeSourceMask(ctx, &vs)))
