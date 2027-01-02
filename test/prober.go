@@ -167,10 +167,13 @@ func (m *manager) Spawn(url *url.URL) Prober {
 				if err != nil {
 					p.logf("%q error: %v", p.url, err)
 					p.failures.Add(1)
-				} else if res.StatusCode != http.StatusOK {
-					p.logf("%q status = %d, want: %d", p.url, res.StatusCode, http.StatusOK)
-					p.logf("response: %s", res)
-					p.failures.Add(1)
+				} else {
+					if res.StatusCode != http.StatusOK {
+						p.logf("%q status = %d, want: %d", p.url, res.StatusCode, http.StatusOK)
+						p.logf("response: %s", res)
+						p.failures.Add(1)
+					}
+					_ = res.Body.Close()
 				}
 			}
 		}
